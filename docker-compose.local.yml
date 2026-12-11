@@ -26,3 +26,11 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu, video]
+
+  # Docker Desktop sous Windows ne transmet pas au conteneur les changements de
+  # fichiers faits côté Windows : sans scrutation, Vite continue de servir
+  # l'ancien code après un git pull.
+  frontend:
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+      - CHOKIDAR_INTERVAL=1000
