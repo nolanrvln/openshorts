@@ -14,6 +14,22 @@ import TikTokDraftNotice from './TikTokDraftNotice';
 import { useAuth } from '../contexts/AuthContext';
 import { renderInBrowser } from '../lib/renderInBrowser';
 
+// The viral grid (clip_selection.VIRAL_GRID): what the score is made of.
+const VIRAL_GRID = [
+    ['hook', 'Accroche', 30],
+    ['complete_idea', 'Idée', 20],
+    ['emotion', 'Émotion', 20],
+    ['rhythm', 'Rythme', 15],
+    ['loop', 'Boucle', 15],
+];
+
+function gridTitle(breakdown) {
+    return VIRAL_GRID
+        .filter(([key]) => Number.isFinite(breakdown?.[key]))
+        .map(([key, label, max]) => `${label} ${breakdown[key]}/${max}`)
+        .join(' · ');
+}
+
 const QUIET_BTN = 'group flex flex-col items-center justify-center gap-1 py-2.5 sm:py-2 px-1 rounded-input border border-rule hover:bg-paper3 text-[11px] lowercase text-ink2 whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed';
 
 // Follow an async post (request_id from /api/social/post) for about a minute.
@@ -918,7 +934,9 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     {Number.isFinite(clip.predicted_score) && (
                         <span
                             className="bg-black/70 font-mono text-micro uppercase px-2 py-1 rounded-full flex items-center gap-1"
-                            title="openshorts' prediction of how well this clip will perform, from 0 to 100"
+                            title={clip.score_breakdown
+                                ? `Note virale /100 : ${gridTitle(clip.score_breakdown)}`
+                                : "openshorts' prediction of how well this clip will perform, from 0 to 100"}
                         >
                             <TrendingUp size={11} className="shrink-0 text-muted" />
                             <span className="text-muted">viral</span>
@@ -974,6 +992,39 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                                     {clip.why}
                                 </div>
                             )}
+                        </div>
+                    )}
+                    {/* The hook as heard: the clip's opening words, read from
+                        the transcript. What decides whether it gets watched. */}
+                    {clip.hook_quote && (
+                        <p
+                            className="text-xs text-ink2 italic leading-snug line-clamp-2 break-words mb-2"
+                            title={clip.hook_quote}
+                            aria-label="accroche du clip"
+                        >
+                            « {clip.hook_quote} »
+                        </p>
+                    )}
+                    {clip.score_breakdown && (
+                        <div className="flex flex-wrap gap-1 mb-2" aria-label="détail de la note virale">
+                            {VIRAL_GRID.filter(([key]) => Number.isFinite(clip.score_breakdown[key]))
+                                .map(([key, label, max]) => {
+                                    const v = clip.score_breakdown[key];
+                                    const ratio = v / max;
+                                    return (
+                                        <span
+                                            key={key}
+                                            className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0"
+                                            title={`${label} : ${v} sur ${max}`}
+                                        >
+                                            <span className="text-muted">{label} </span>
+                                            <b className={ratio >= 0.8 ? 'text-ok' : ratio >= 0.5 ? 'text-brass' : 'text-ink2'}>
+                                                {v}
+                                            </b>
+                                            <span className="text-muted">/{max}</span>
+                                        </span>
+                                    );
+                                })}
                         </div>
                     )}
                     <div className="flex flex-wrap gap-1.5">

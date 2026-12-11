@@ -47,7 +47,7 @@ from clip_selection import (build_transcript_windows, clip_count_targets,
                             detail_plan, vision_targets,
                             score_batches, shortlist_target,
                             snap_clip_to_words, trim_to_best,
-                            vision_segments)
+                            vision_segments, apply_viral_grid, hook_quote)
 from ffmpeg_utils import (video_encode_args, audio_encode_args, cut_clip, QUALITY,
                           QUALITY_FAST, METADATA_SCRUB)
 from dotenv import load_dotenv
@@ -3392,6 +3392,13 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
                                     key=lambda s: float(s.get("start") or 0))
                     print(f"   Recovered {len(extra)} clip(s) from them.")
 
+        # The viral grid: predicted_score becomes the sum of the five
+        # sub-scores, recomputed here so it is an absolute 0-100 that
+        # trim_to_best, dedupe_overlapping and the dashboard can compare
+        # across detail calls and across the blocks of a long source.
+        for s in shorts:
+            apply_viral_grid(s)
+
         if len(shorts) > max_clips:
             # By score, never by position: the results arrive in transcript
             # order, so slicing kept the earliest clips and silently dropped
@@ -3409,6 +3416,9 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
             ns, ne = snap_clip_to_words(s.get("start", 0), s.get("end", 0), words, video_duration,
                                         min_duration=min_secs, max_duration=max_secs)
             s["start"], s["end"] = ns, ne
+            # The opening words, read from the transcript: the hook as heard,
+            # shown next to the score in the dashboard.
+            s["hook_quote"] = hook_quote(words, ns, ne)
         deduped = dedupe_overlapping(shorts)
         if len(deduped) < len(shorts):
             print(f"   Dropped {len(shorts) - len(deduped)} clip(s) overlapping a "

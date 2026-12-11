@@ -320,8 +320,8 @@ def vision_segments(video_duration, segment_seconds, max_segments):
 
 def clip_duration_bounds():
     """The clip length band (seconds) the selection prompts and word-snapping
-    enforce. ``CLIP_MIN_SECONDS`` / ``CLIP_MAX_SECONDS`` override the classic
-    15-60 — set per job by /api/process when the user asks for a specific
+    enforce. ``CLIP_MIN_SECONDS`` / ``CLIP_MAX_SECONDS`` override the default
+    20-60 (the viral grid's target band; upstream used 15-60) — set per job by /api/process when the user asks for a specific
     length, or by hand for A/B runs. Values are clamped to platform-sane
     limits and re-ordered so bad input degrades instead of breaking the job.
     """
@@ -333,7 +333,7 @@ def clip_duration_bounds():
         except ValueError:
             return default
 
-    lo = _read("CLIP_MIN_SECONDS", 15.0)
+    lo = _read("CLIP_MIN_SECONDS", 20.0)
     hi = _read("CLIP_MAX_SECONDS", 60.0)
     lo = min(max(lo, 5.0), 175.0)
     hi = min(max(hi, 10.0), 180.0)
@@ -517,3 +517,104 @@ def snap_clip_to_words(start, end, words, video_duration,
     if new_end <= new_start or new_end - new_start < min_duration:
         return original
     return (round(new_start, 3), round(new_end, 3))
+
+
+# --- The viral grid --------------------------------------------------------
+# Each clip is graded on five criteria whose weights add up to 100. The model
+# returns one sub-score per criterion (``score_<key>``) and the clip's
+# ``predicted_score`` is their SUM, recomputed here: the model's own total is
+# only a fallback. That keeps the score an absolute 0-100, comparable from one
+# detail call to the next and from one 20-minute block of a long source to the
+# next, which is what ranking and trim_to_best rely on.
+
+VIRAL_GRID = (
+    ("hook", 30),           # 0-3 s: shock line, question, disagreement, number
+    ("complete_idea", 20),  # setup -> tension -> payoff, no context needed
+    ("emotion", 20),        # laughter, anger, surprise, divisive opinion
+    ("rhythm", 15),         # few silences, steady delivery, no "euh" opening
+    ("loop", 15),           # strong last line or one that sends back to the start
+)
+_GRID_MAX_WEIGHT = max(w for _, w in VIRAL_GRID)
+
+
+def _as_number(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value == value else None  # NaN
+
+
+def grid_breakdown(clip):
+    """``{criterion: points}`` from the clip's ``score_<key>`` fields, or None
+    when the model returned none of them (vision path, a model that ignored
+    the grid): the caller then keeps the model's own ``predicted_score``.
+
+    Small local models get the scale wrong. When any sub-score is above the
+    largest weight (30), the clip was graded criterion by criterion out of 100,
+    so every sub-score is rescaled to its weight. Otherwise each is clamped to
+    its weight (a 18/15 is a 15). Missing or unreadable ones count 0.
+    """
+    raw = {key: _as_number(clip.get(f"score_{key}")) for key, _ in VIRAL_GRID}
+    if all(v is None for v in raw.values()):
+        return None
+    on_hundred = any(v is not None and v > _GRID_MAX_WEIGHT for v in raw.values())
+    out = {}
+    for key, weight in VIRAL_GRID:
+        v = raw[key] or 0.0
+        v = max(0.0, v)
+        if on_hundred:
+            v = weight * min(v, 100.0) / 100.0
+        out[key] = int(round(min(v, float(weight))))
+    return out
+
+
+def apply_viral_grid(clip):
+    """Fold the clip's sub-scores into ``score_breakdown`` and set
+    ``predicted_score`` to their sum. Mutates and returns ``clip``."""
+    breakdown = grid_breakdown(clip)
+    for key, _ in VIRAL_GRID:
+        clip.pop(f"score_{key}", None)
+    if breakdown is None:
+        return clip
+    clip["score_breakdown"] = breakdown
+    clip["predicted_score"] = int(min(100, sum(breakdown.values())))
+    return clip
+
+
+_SENTENCE_END = (".", "!", "?", "…")
+
+
+def hook_quote(words, start, end, seconds=3.5, max_words=15):
+    """What the viewer hears first: the clip's opening words, from the word
+    timestamps (ground truth, no model involved, so it works the same with
+    Gemini and with a small local model). Stops at the end of the first
+    sentence, after ``seconds``, or at ``max_words`` (then ends with "…").
+
+    words: [{'w','s','e'}, ...] for the whole video, sorted by start.
+    """
+    try:
+        start, end = float(start), float(end)
+    except (TypeError, ValueError):
+        return ""
+    limit = min(end, start + seconds)
+    picked = []
+    for w in words or []:
+        s = _as_number(w.get("s"))
+        if s is None or s < start - 0.05:
+            continue
+        if s >= limit and picked:
+            break
+        if s >= end:
+            break
+        text = str(w.get("w") or "").strip()
+        if not text:
+            continue
+        picked.append(text)
+        if text.endswith(_SENTENCE_END):
+            return " ".join(picked)
+        if len(picked) >= max_words:
+            return " ".join(picked) + "…"
+    return " ".join(picked)
