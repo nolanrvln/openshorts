@@ -49,13 +49,13 @@ const ANIMATION_OPTIONS = [
 const ANIMATION_TO_EFFECT = { pop: 'pop', 'word-highlight': 'glow', karaoke: 'highlight', none: 'none' };
 const EFFECT_TO_ANIMATION = { pop: 'pop', glow: 'word-highlight', highlight: 'karaoke', box: 'karaoke', none: 'none' };
 
-// Font size in the units /api/subtitle takes. S is what every clip ships
-// with (subtitles.AUTO_CAPTION_STYLE font_size 40), so opening the modal and
+// Font size in the units /api/subtitle takes. M is what every clip ships
+// with (subtitles.AUTO_CAPTION_STYLE font_size 52), so opening the modal and
 // applying never resizes the captions.
 const SIZE_OPTIONS = [
     { value: 40, label: 'S' },
-    { value: 44, label: 'M' },
-    { value: 56, label: 'L' },
+    { value: 52, label: 'M' },
+    { value: 60, label: 'L' },
     { value: 70, label: 'XL' },
 ];
 
@@ -79,8 +79,9 @@ const POSITION_OPTIONS = [
 // Ready-made caption looks burned server-side as karaoke ASS (word highlight):
 // dimmed base text + strong active word, optional glow/pop/box effect.
 const CAPTION_PRESETS = [
-    // What every clip ships with (subtitles.AUTO_CAPTION_STYLE).
-    { id: 'default', label: 'Default',  style: 'karaoke', effect: 'pop',       highlightColor: '#FFE500', baseOpacity: 1.0, uppercase: true,  fontName: 'Anton', borderWidth: 2, fontSize: 40 },
+    // What every clip ships with (subtitles.AUTO_CAPTION_STYLE): the
+    // campaign look, word by word, big, lower third, active word on a box.
+    { id: 'default', label: 'Campagne', style: 'karaoke', effect: 'highlight', highlightColor: '#FFE500', baseOpacity: 1.0, uppercase: true,  fontName: 'Anton', borderWidth: 3, fontSize: 52 },
     // Trending short-form looks (2026): word-by-word build-up, a box behind
     // the active word, one big word at a time, and the clean shadow-only look.
     { id: 'hormozi', label: 'Hormozi',  style: 'karaoke', effect: 'pop',       highlightColor: '#FFE500', baseOpacity: 1.0, uppercase: true,  fontName: 'Montserrat ExtraBold', borderWidth: 4, shadow: 2, reveal: true, fontSize: 44 },
@@ -115,24 +116,24 @@ const swatchClass = (selected) =>
         ? 'ring-2 ring-[color:var(--color-accent)] ring-offset-2 ring-offset-[color:var(--color-paper-2)]'
         : 'ring-1 ring-[color:var(--color-rule-2)] hover:ring-[color:var(--color-accent)]'}`;
 
-export default function SubtitleModal({ isOpen, onClose, onGenerate, onApplyAll, onRemove, isProcessing, videoUrl, jobId, clipIndex, existingHook, bulkCount = 0, bulkProgress }) {
+export default function SubtitleModal({ isOpen, onClose, onGenerate, onApplyAll, onRemove, onSrtImport, isProcessing, videoUrl, jobId, clipIndex, existingHook, bulkCount = 0, bulkProgress }) {
     // Opens on the look the clip already has (the Default preset), so
     // "apply" without touching anything changes nothing.
     const [position, setPosition] = useState('bottom');
-    const [fontSize, setFontSize] = useState(40);
+    const [fontSize, setFontSize] = useState(52);
     const [fontName, setFontName] = useState('Anton');
     const [fontColor, setFontColor] = useState('#FFFFFF');
     const [highlightColor, setHighlightColor] = useState('#FFE500');
     const [borderColor, setBorderColor] = useState('#000000');
-    const [borderWidth, setBorderWidth] = useState(2);
+    const [borderWidth, setBorderWidth] = useState(3);
     const [bgColor, setBgColor] = useState('#000000');
     const [bgOpacity, setBgOpacity] = useState(0.0);
-    const [animation, setAnimationState] = useState('pop');
+    const [animation, setAnimationState] = useState('karaoke');
     const [showTextEditor, setShowTextEditor] = useState(false);
 
     // Karaoke (server-side ASS burn) state
     const [style, setStyle] = useState('karaoke'); // classic | karaoke
-    const [effect, setEffect] = useState('pop'); // none | glow | pop | box | highlight
+    const [effect, setEffect] = useState('highlight'); // none | glow | pop | box | highlight
     const [baseOpacity, setBaseOpacity] = useState(1.0);
     const [uppercase, setUppercase] = useState(true);
     const [reveal, setReveal] = useState(false);
@@ -165,7 +166,38 @@ export default function SubtitleModal({ isOpen, onClose, onGenerate, onApplyAll,
 
     const maxChars = lineBudget(fontName, fontSize, oneWord);
     // Same block duration as the auto captions (AUTO_CAPTION_STYLE).
-    const maxDuration = 1.4;
+    const maxDuration = 1.2;
+
+    // Editable .srt (fork): download the clip's captions, fix them in any
+    // text editor, import them back. The server re-burns them on the clean
+    // clip: no new transcription, selection or reframe.
+    const [srtError, setSrtError] = useState(null);
+    const downloadSrt = async () => {
+        setSrtError(null);
+        try {
+            const res = await apiFetch(`/api/clip/${jobId}/${clipIndex}/transcript?format=srt`);
+            if (!res.ok) throw new Error(await res.text());
+            const url = URL.createObjectURL(await res.blob());
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `clip_${String(clipIndex + 1).padStart(2, '0')}.srt`;
+            a.click();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            setSrtError(`téléchargement impossible : ${e.message}`);
+        }
+    };
+    const importSrt = async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file || !onSrtImport) return;
+        setSrtError(null);
+        try {
+            await onSrtImport(await file.text());
+        } catch (e) {
+            setSrtError(e.message);
+        }
+    };
 
     // Remotion preview state
     const [captions, setCaptions] = useState([]);
@@ -591,6 +623,21 @@ export default function SubtitleModal({ isOpen, onClose, onGenerate, onApplyAll,
                                                 : `apply this style to all ${bulkCount} clips`}
                                         </button>
                                     )}
+                                    <div className="flex items-center justify-center gap-3 text-xs">
+                                        <button
+                                            onClick={downloadSrt}
+                                            className="text-muted underline underline-offset-2 hover:text-ink2"
+                                        >
+                                            télécharger le .srt
+                                        </button>
+                                        {onSrtImport && (
+                                            <label className={`text-muted underline underline-offset-2 hover:text-ink2 cursor-pointer ${isProcessing ? 'opacity-50 pointer-events-none' : ''}`}>
+                                                importer un .srt corrigé
+                                                <input type="file" accept=".srt,.vtt,text/plain" className="hidden" onChange={importSrt} />
+                                            </label>
+                                        )}
+                                    </div>
+                                    {srtError && <div className="badge-danger text-xs">{srtError}</div>}
                                     {/* Clips ship captioned by default, so the way
                                         out has to be here — otherwise a user who
                                         doesn't want captions is stuck with them. */}

@@ -1,0 +1,8 @@
+{
+  "nom": "Nom de la campagne",
+  "hashtags": ["#exemple"],
+  "mentions": ["@createur"],
+  "consignes": ["Lien en bio", "Pas de musique protégée"],
+  "duree_min": 20,
+  "duree_max": 60
+}

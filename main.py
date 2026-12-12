@@ -2280,6 +2280,16 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
             output_dir, f"autosubs_{generation_id}_{uuid.uuid4().hex[:8]}.ass")
         out_path = os.path.join(output_dir, f"subtitled_{generation_id}_{stem}")
 
+        # Fork: the editable .srt sits beside the clip (same grouping as the
+        # burn), so a correction never needs the dashboard: fix the text,
+        # then `python reburn_srt.py` puts it back on (no new transcription,
+        # selection or reframe). A failure here must not cost the captions.
+        try:
+            _subs.write_clip_srt(transcript, clip_start, clip_end, clip_path,
+                                 max_chars=style["max_chars"],
+                                 max_duration=style["max_duration"])
+        except OSError as e:
+            print(f"   ⚠️ .srt sidecar not written: {e}")
         if split_ranges is None:
             import layout_ranges as _layouts
             split_ranges = _layouts.split_ranges(_layouts.read(clip_path))
@@ -2292,7 +2302,8 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
                 border_color=style["border_color"], border_width=style["border_width"],
                 highlight_color=style["highlight_color"], effect=style["effect"],
                 base_opacity=style["base_opacity"], uppercase=style["uppercase"],
-                shadow=style.get("shadow", 0), reveal=style.get("reveal", False)):
+                shadow=style.get("shadow", 0), reveal=style.get("reveal", False),
+                margin_v=style.get("margin_v", _subs.SAFE_MARGIN_V)):
             print("   ℹ️ No words in range — clip ships without captions.")
             return None
 

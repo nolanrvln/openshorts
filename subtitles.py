@@ -284,7 +284,19 @@ def clip_subtitle_text(transcript, clip_start, clip_end, fmt="srt",
 # and Reels' own bottom UI — the caption/username block and the music ticker —
 # where they were partly covered on the platform even though the exported file
 # looked fine.
-SAFE_MARGIN_V = 43
+def _margin_v_from_env():
+    """Caption bottom margin in PlayResY=288 units, from CAPTION_MARGIN_V_PCT
+    (share of the frame height, default 0.25). 0.25 puts the line in the lower
+    third, centred, clear of the TikTok/Reels/Shorts bottom UI (fork: the
+    campaign look asks for "bas-tiers centré"). Clamped to 5-60 %."""
+    try:
+        pct = float(os.environ.get("CAPTION_MARGIN_V_PCT", "0.25") or 0.25)
+    except ValueError:
+        pct = 0.25
+    return int(round(288 * min(0.6, max(0.05, pct))))
+
+
+SAFE_MARGIN_V = _margin_v_from_env()
 
 
 # The caption look applied automatically to every generated clip. Chosen by
@@ -296,20 +308,25 @@ SAFE_MARGIN_V = 43
 # down from 44 / 4 to 40 / 2 (17-nov-2026): at 44 a line held one or two words
 # and the outline ate the letter shapes. This is a starting point, not a cage:
 # the subtitle modal still overrides every field.
+#
+# Fork (campaign look, 11-dec-2026): word-by-word groups of 2-3 words, big
+# (52), lower third, the active word on a yellow box ("highlight" effect, black
+# text on it). Campaign clips are judged on a phone: bigger text and a real
+# highlight read better than the gentle pop.
 AUTO_CAPTION_STYLE = {
     "style": "karaoke",
     "alignment": "bottom",
     "font_name": "Anton",
-    "font_size": 40,
+    "font_size": 52,
     "font_color": "#FFFFFF",
     "highlight_color": "#FFE500",
     "border_color": "#000000",
-    "border_width": 2,
-    "effect": "pop",
+    "border_width": 3,
+    "effect": "highlight",
     "base_opacity": 1.0,
     "uppercase": True,
-    "max_chars": 18,
-    "max_duration": 1.4,
+    "max_chars": 14,
+    "max_duration": 1.2,
 }
 
 
@@ -321,9 +338,9 @@ _PRESET_BASE = {"style": "karaoke", "font_color": "#FFFFFF", "bg_opacity": 0.0,
                 "base_opacity": 1.0, "reveal": False, "shadow": 0,
                 "max_duration": 1.4}
 CAPTION_PRESETS = {
-    "default": {**_PRESET_BASE, "font_name": "Anton", "font_size": 40,
-                "highlight_color": "#FFE500", "border_width": 2, "effect": "pop",
-                "uppercase": True, "max_chars": 18},
+    "default": {**_PRESET_BASE, "font_name": "Anton", "font_size": 52,
+                "highlight_color": "#FFE500", "border_width": 3, "effect": "highlight",
+                "uppercase": True, "max_chars": 14, "max_duration": 1.2},
     # Words appear as they are spoken, yellow active word, shadow.
     "hormozi": {**_PRESET_BASE, "font_name": "Montserrat ExtraBold", "font_size": 44,
                 "highlight_color": "#FFE500", "border_width": 4, "shadow": 2,
@@ -692,6 +709,104 @@ def format_srt_block(index, start, end, text):
         return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
         
     return f"{index}\n{format_time(start)} --> {format_time(end)}\n{text}\n\n"
+
+# --- Editable .srt: export beside the clip, import a corrected one ---------
+
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*"
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
+
+
+def _srt_seconds(h, m, s, ms):
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")) / 1000.0
+
+
+def parse_srt(text):
+    """Parse SRT (or WebVTT) text into cues [{start, end, text}], seconds.
+
+    Tolerant of what a text editor does to a file: BOM, CRLF, missing or
+    renumbered indexes, a dot instead of a comma, blank cues. A cue whose text
+    was emptied is dropped (the words are deleted); lines of one cue are joined
+    with a space. Cues come back sorted by start. Raises ValueError when no
+    timing line is found at all (not a subtitle file).
+    """
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    cues, found_timing = [], False
+    for block in re.split(r"\n\s*\n", text):
+        lines = [l.strip() for l in block.strip().split("\n") if l.strip()]
+        for i, line in enumerate(lines):
+            m = _SRT_TIME_RE.search(line)
+            if not m:
+                continue
+            found_timing = True
+            start = _srt_seconds(*m.groups()[:4])
+            end = _srt_seconds(*m.groups()[4:])
+            body = " ".join(re.sub(r"<[^>]+>|\{[^}]*\}", "", l)
+                            for l in lines[i + 1:]).strip()
+            body = re.sub(r"\s+", " ", body)
+            if body and end > start:
+                cues.append({"start": start, "end": end, "text": body})
+            break
+    if not found_timing:
+        raise ValueError("Aucun horodatage SRT trouvé (format attendu : "
+                         "00:00:01,000 --> 00:00:02,000).")
+    return sorted(cues, key=lambda c: c["start"])
+
+
+def srt_to_caption_words(cues, original_words=None):
+    """Turn corrected cues into clip-relative caption words
+    [{word, start, end}] (word with Whisper's leading space), ready for the
+    /api/subtitle ``words`` path.
+
+    The export carries CAPTION_OFFSET_SECONDS; it is taken back off here,
+    because the burn adds it again.
+
+    Timing: when a cue still holds as many words as the original words that
+    fall inside it (a spelling fix, a changed word), each word keeps its
+    Whisper timing so the highlight stays on the beat. Otherwise (words added,
+    removed, merged) the cue's span is shared out in proportion to each word's
+    length. ``original_words`` are clip-relative {word, start, end}.
+    """
+    offset = caption_offset_seconds()
+    originals = sorted(original_words or [], key=lambda w: w["start"])
+    out = []
+    for cue in cues:
+        start = max(0.0, cue["start"] - offset)
+        end = max(start + 0.05, cue["end"] - offset)
+        tokens = cue["text"].split()
+        if not tokens:
+            continue
+        inside = [w for w in originals
+                  if start - 0.05 <= (w["start"] + w["end"]) / 2 <= end + 0.05
+                  and _normalize_subtitle_word(w.get("word", ""))]
+        if len(inside) == len(tokens):
+            for tok, w in zip(tokens, inside):
+                out.append({"word": " " + tok, "start": max(start, w["start"]),
+                            "end": min(end, max(w["end"], w["start"] + 0.05))})
+            continue
+        weights = [len(t) + 1 for t in tokens]
+        total, t = float(sum(weights)), start
+        for tok, wgt in zip(tokens, weights):
+            dur = (end - start) * wgt / total
+            out.append({"word": " " + tok, "start": t, "end": t + dur})
+            t += dur
+    return out
+
+
+def write_clip_srt(transcript, clip_start, clip_end, clip_path,
+                   max_chars=14, max_duration=1.2):
+    """Write ``<clip stem>.srt`` beside the clip (UTF-8 with BOM, so Notepad
+    and ffmpeg both read accents right). Grouped like the burned captions.
+    Returns the path, or None when the clip has no words."""
+    text = clip_subtitle_text(transcript, clip_start, clip_end, fmt="srt",
+                              max_chars=max_chars, max_duration=max_duration)
+    if not text:
+        return None
+    path = os.path.splitext(clip_path)[0] + ".srt"
+    with open(path, "w", encoding="utf-8-sig") as f:
+        f.write(text)
+    return path
+
 
 _HEX_COLOR_RE = re.compile(r'^[0-9A-Fa-f]{6}$')
 _FONT_NAME_RE = re.compile(r'[^A-Za-z0-9 _-]')
