@@ -30,6 +30,10 @@ Interface : http://localhost:5175, API : :8000. Sans carte NVIDIA : sans `docker
 | 8 | Accroche à l'écran | `hooks.py`, `main.auto_hook_clip` (`AUTO_HOOK=1`) | |
 | 9 | Sortie | `output/<job>/` : clips + `<titre>_metadata.json` (liste `shorts`, `transcript`, `source_video`) | |
 
+## Mots forts dans les sous-titres (`CAPTION_EMPHASIS=1`)
+
+`subtitles.generate_ass(emphasis=...)` : un mot fort (chiffre, fin d'exclamation, ou `subtitles.EMPHASIS_WORDS` : jamais, personne, rien, argent, millions, erreur...) garde la couleur de surbrillance du style même quand il n'est pas prononcé. Simple surcharge `\c` dans le texte ASS : le même fichier passe par libass en ffmpeg comme sur le chemin GPU (`gpu_burn`). Désactivé par défaut dans le code, activé dans `.env.local.example`.
+
 ## Champs d'un clip (`metadata.json` → `shorts[]`)
 
 `start`, `end` (secondes source), `predicted_score` (0-100), `source_window_id`, `viral_hook_text`, `video_title_for_youtube_short`, `video_description_for_tiktok/instagram`, `why`, `proposed` (bornes avant recalage). Le fork ajoute `source_block` (n° du bloc) sur les vidéos longues.
