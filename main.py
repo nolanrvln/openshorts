@@ -3030,6 +3030,8 @@ def prepare_scenes(input_video, output_dir):
 
 
 def clear_transcript_checkpoint(output_dir):
+    import long_video  # fork: the per-block checkpoints of a long source
+    long_video.clear_checkpoints(output_dir)
     try:
         os.remove(os.path.join(output_dir, TRANSCRIPT_CHECKPOINT))
     except FileNotFoundError:
@@ -4085,7 +4087,11 @@ if __name__ == '__main__':
                 save_transcript_checkpoint(output_dir, transcript, input_video, duration)
         if transcript is None:
             try:
-                transcript = transcribe_video(input_video)
+                # Fork: a long source (> 21 min) is transcribed in 20-min blocks
+                # with a 1-min overlap, each checkpointed (long_video.py).
+                import long_video
+                transcript = long_video.transcribe(input_video, duration, output_dir,
+                                                   transcribe_video)
                 save_transcript_checkpoint(output_dir, transcript, input_video, duration)
             except NoAudioError as e:
                 print(f"🔇 {e} — switching to visual analysis.")
@@ -4110,7 +4116,11 @@ if __name__ == '__main__':
             print("♻️ Using the clips Gemini picked while the video downloaded.")
             clips_data = early_clips
         elif transcript is not None:
-            clips_data = get_viral_clips(transcript, duration, viewer_clips=viewer_clips)
+            # Fork: a long source picks clips per 20-min block, then merges
+            # and de-duplicates them (long_video.select_clips).
+            import long_video
+            clips_data = long_video.select_clips(transcript, duration, get_viral_clips,
+                                                 viewer_clips=viewer_clips)
         else:
             clips_data = get_visual_clips(input_video, duration, viewer_clips=viewer_clips)
 
