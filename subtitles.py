@@ -495,6 +495,30 @@ def _dim_hex_color(hex_color, opacity, fallback="FFFFFF"):
     return f"{r:02X}{g:02X}{b:02X}"
 
 
+# Words that carry a clip in French and English short-form talk: absolutes,
+# negations and money. Compared lowercased, without punctuation.
+EMPHASIS_WORDS = {
+    "jamais", "personne", "rien", "toujours", "aucun", "aucune",
+    "gratuit", "argent", "millions", "milliards", "million", "milliard", "euros",
+    "secret", "erreur", "vrai", "faux", "énorme", "incroyable", "impossible",
+    "never", "nobody", "nothing", "always", "everyone", "free", "money",
+    "million", "billion", "secret", "mistake", "wrong", "true", "false", "huge",
+    "insane", "impossible",
+}
+
+
+EMPHASIS_COLOR = "#3DFF7A"
+
+
+def is_emphasis_word(word):
+    """A figure, the end of an exclamation, or one of EMPHASIS_WORDS."""
+    text = str(word or "").strip()
+    if re.search(r"\d", text) or text.rstrip("\"'»”)").endswith("!"):
+        return True
+    bare = re.sub(r"[^\w'’-]", "", text.lower())
+    return bare in EMPHASIS_WORDS
+
+
 def generate_ass(transcript, clip_start, clip_end, output_path,
                  max_chars=20, max_duration=2.0, alignment='bottom',
                  fontsize=16, font_name="Verdana", font_color="#FFFFFF",
@@ -502,7 +526,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                  highlight_color="#FFD700", bg_color="#000000", bg_opacity=0.0,
                  effect="none", base_opacity=1.0, uppercase=False,
                  margin_v=SAFE_MARGIN_V, split_ranges=None,
-                 reveal=False, shadow=0):
+                 reveal=False, shadow=0, emphasis=None, emphasis_color=None):
     """
     Generates a karaoke-style ASS file: each block is shown like the SRT path,
     but the currently spoken word is rendered in highlight_color (modern
@@ -521,7 +545,17 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
     shadow: drop shadow depth in PlayRes units (0 = none). With border_width
     0 it is the soft "clean" look; a hard outline does not need it.
     max_chars=1 puts one word on screen at a time.
+    emphasis (fork): strong words (a figure, an exclamation, a word from
+    ``EMPHASIS_WORDS``) are drawn in ``emphasis_color`` while not being
+    spoken, so the eye lands on them; a colour of their own, or they would be
+    mistaken for the active word. None reads ``CAPTION_EMPHASIS`` (off unless
+    "1") and ``CAPTION_EMPHASIS_COLOR`` (green by default).
     """
+    if emphasis is None:
+        emphasis = os.environ.get("CAPTION_EMPHASIS", "0").strip() == "1"
+    if emphasis_color is None:
+        emphasis_color = os.environ.get("CAPTION_EMPHASIS_COLOR", "") or EMPHASIS_COLOR
+    emphasis_inline = _hex_to_ass_inline_color(emphasis_color, fallback=EMPHASIS_COLOR.lstrip("#"))
     # Match the SRT burn path: PlayResY 288 keeps font sizes consistent.
     final_fontsize = int(_clamp_number(fontsize, 10, 200, 16) * 0.85)
     if final_fontsize < 10:
@@ -667,6 +701,8 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                     parts.append(f"{squeeze or active_prefix}{text}{{\\r}}")
                 elif reveal and j > i:
                     parts.append(f"{{\\alpha&HFF&}}{text}{{\\r}}")
+                elif emphasis and is_emphasis_word(other['word']):
+                    parts.append(f"{{\\c{emphasis_inline}}}{text}{{\\r}}")
                 else:
                     parts.append(text)
 
