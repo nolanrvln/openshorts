@@ -32,7 +32,7 @@ Interface : http://localhost:5175, API : :8000. Sans carte NVIDIA : sans `docker
 
 ## Mots forts dans les sous-titres (`CAPTION_EMPHASIS=1`)
 
-`subtitles.generate_ass(emphasis=...)` : un mot fort (chiffre, fin d'exclamation, ou `subtitles.EMPHASIS_WORDS` : jamais, personne, rien, argent, millions, erreur...) garde la couleur de surbrillance du style même quand il n'est pas prononcé. Simple surcharge `\c` dans le texte ASS : le même fichier passe par libass en ffmpeg comme sur le chemin GPU (`gpu_burn`). Désactivé par défaut dans le code, activé dans `.env.local.example`.
+`subtitles.generate_ass(emphasis=...)` : un mot fort (chiffre, fin d'exclamation, ou `subtitles.EMPHASIS_WORDS` : jamais, personne, rien, argent, millions, erreur...) s'affiche dans sa propre couleur (vert `EMPHASIS_COLOR`, réglable par `CAPTION_EMPHASIS_COLOR`) quand il n'est pas prononcé ; prononcé, il prend la couleur du mot actif comme les autres. Simple surcharge `\c` dans le texte ASS : le même fichier passe par libass en ffmpeg comme sur le chemin GPU (`gpu_burn`). Désactivé par défaut dans le code, activé dans `.env.local.example`.
 
 ## Champs d'un clip (`metadata.json` → `shorts[]`)
 

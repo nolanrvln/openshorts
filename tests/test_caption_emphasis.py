@@ -26,10 +26,10 @@ def test_is_emphasis_word():
 
 def test_emphasis_colours_strong_words_when_not_spoken(tmp_path):
     events = render(tmp_path, emphasis=True)
-    # While "ça" (last word) is spoken, "Personne", "40" and "euros" keep the
-    # highlight colour; "gagne" does not.
+    # While "ça" (last word) is spoken, "Personne", "40" and "euros" are in
+    # the emphasis colour (green, not the active word's yellow); "gagne" not.
     last = events[-1]
-    colour = "{\\c&H00E5FF&}"
+    colour = "{\\c&H7AFF3D&}"
     assert f"{colour}Personne" in last and f"{colour}40" in last and f"{colour}euros" in last
     assert f"{colour}gagne" not in last
 
@@ -37,6 +37,8 @@ def test_emphasis_colours_strong_words_when_not_spoken(tmp_path):
 def test_off_by_default(tmp_path, monkeypatch):
     monkeypatch.delenv("CAPTION_EMPHASIS", raising=False)
     last = render(tmp_path)[-1]
-    assert "Personne {" not in last and "{\\c&H00E5FF&}Personne" not in last
+    assert "&H7AFF3D&" not in last
     monkeypatch.setenv("CAPTION_EMPHASIS", "1")
-    assert "{\\c&H00E5FF&}Personne" in render(tmp_path)[-1]
+    assert "{\\c&H7AFF3D&}Personne" in render(tmp_path)[-1]
+    monkeypatch.setenv("CAPTION_EMPHASIS_COLOR", "#FF0000")
+    assert "{\\c&H0000FF&}Personne" in render(tmp_path)[-1]

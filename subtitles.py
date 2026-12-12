@@ -507,6 +507,9 @@ EMPHASIS_WORDS = {
 }
 
 
+EMPHASIS_COLOR = "#3DFF7A"
+
+
 def is_emphasis_word(word):
     """A figure, the end of an exclamation, or one of EMPHASIS_WORDS."""
     text = str(word or "").strip()
@@ -523,7 +526,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                  highlight_color="#FFD700", bg_color="#000000", bg_opacity=0.0,
                  effect="none", base_opacity=1.0, uppercase=False,
                  margin_v=SAFE_MARGIN_V, split_ranges=None,
-                 reveal=False, shadow=0, emphasis=None):
+                 reveal=False, shadow=0, emphasis=None, emphasis_color=None):
     """
     Generates a karaoke-style ASS file: each block is shown like the SRT path,
     but the currently spoken word is rendered in highlight_color (modern
@@ -543,11 +546,16 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
     0 it is the soft "clean" look; a hard outline does not need it.
     max_chars=1 puts one word on screen at a time.
     emphasis (fork): strong words (a figure, an exclamation, a word from
-    ``EMPHASIS_WORDS``) stay in highlight_color even when not being spoken,
-    so the eye lands on them. None reads ``CAPTION_EMPHASIS`` (off unless "1").
+    ``EMPHASIS_WORDS``) are drawn in ``emphasis_color`` while not being
+    spoken, so the eye lands on them; a colour of their own, or they would be
+    mistaken for the active word. None reads ``CAPTION_EMPHASIS`` (off unless
+    "1") and ``CAPTION_EMPHASIS_COLOR`` (green by default).
     """
     if emphasis is None:
         emphasis = os.environ.get("CAPTION_EMPHASIS", "0").strip() == "1"
+    if emphasis_color is None:
+        emphasis_color = os.environ.get("CAPTION_EMPHASIS_COLOR", "") or EMPHASIS_COLOR
+    emphasis_inline = _hex_to_ass_inline_color(emphasis_color, fallback=EMPHASIS_COLOR.lstrip("#"))
     # Match the SRT burn path: PlayResY 288 keeps font sizes consistent.
     final_fontsize = int(_clamp_number(fontsize, 10, 200, 16) * 0.85)
     if final_fontsize < 10:
@@ -694,7 +702,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                 elif reveal and j > i:
                     parts.append(f"{{\\alpha&HFF&}}{text}{{\\r}}")
                 elif emphasis and is_emphasis_word(other['word']):
-                    parts.append(f"{{\\c{highlight_inline}}}{text}{{\\r}}")
+                    parts.append(f"{{\\c{emphasis_inline}}}{text}{{\\r}}")
                 else:
                     parts.append(text)
 
