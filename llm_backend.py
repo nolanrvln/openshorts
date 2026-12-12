@@ -99,6 +99,15 @@ def _is_format_rejection(resp: httpx.Response) -> bool:
         or "format" in body
 
 
+def _strip_thinking(text: str) -> str:
+    import re
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    # An unclosed block (cut by max tokens) leaves nothing usable before it.
+    if "<think>" in text:
+        text = text.split("<think>", 1)[0]
+    return text.strip()
+
+
 def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = None,
                   ) -> Tuple[dict, Optional[dict]]:
     """One chat completion that must come back as JSON matching ``schema``.
@@ -144,6 +153,10 @@ def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = N
         text = msg.get("content") or ""
         if isinstance(text, list):  # some servers return content parts
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+    # Reasoning models (Qwen3, DeepSeek-R1...) served without a separate
+    # reasoning field put their thoughts in <think>...</think> ahead of the
+    # JSON; braces in there would derail the parser.
+    text = _strip_thinking(text)
     parsed = gemini_worker._parse_json_response_text(text)
     # Validate against the same schema Gemini enforces server-side, so a
     # local model that drops a field fails here with a readable error

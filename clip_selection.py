@@ -517,3 +517,156 @@ def snap_clip_to_words(start, end, words, video_duration,
     if new_end <= new_start or new_end - new_start < min_duration:
         return original
     return (round(new_start, 3), round(new_end, 3))
+
+
+# --- Clean boundaries (fork): a clip opens on a sentence and ends on one. ---
+#
+# snap_clip_to_words lands the cut between two words, but any two words: the
+# model's proposal routinely opens mid-sentence or on "euh, donc..." and stops
+# before the punchline lands. These steps move each bound onto a sentence
+# boundary (Whisper punctuation, or a real pause when it has none) and drop the
+# discourse fillers a cold viewer would scroll past. Off with CLIP_CLEAN_BOUNDS=0.
+
+SENTENCE_END_CHARS = (".", "!", "?", "…")
+SENTENCE_PAUSE_SECONDS = 0.6
+# Spoken fillers and connectors that make a weak first word, in FR and EN.
+# Compared lowercased, without punctuation. Two-word fillers ("du coup", "en
+# fait") are matched as pairs.
+LEADING_FILLERS = {
+    "euh", "heu", "hum", "hmm", "bah", "ben", "bon", "alors", "donc", "voilà",
+    "voila", "enfin", "bref", "ouais", "ok", "okay", "et", "mais", "puis",
+    "um", "uh", "uhm", "erm", "so", "like", "well", "and", "but", "anyway",
+    "yeah", "right", "now",
+}
+LEADING_FILLER_PAIRS = {("du", "coup"), ("en", "fait"), ("tu", "vois"),
+                        ("you", "know"), ("i", "mean")}
+MAX_FILLERS_DROPPED = 4
+
+
+def clean_bounds_enabled():
+    import os
+    return os.environ.get("CLIP_CLEAN_BOUNDS", "1").strip() != "0"
+
+
+def _bare(word):
+    return "".join(ch for ch in str(word).lower() if ch.isalnum() or ch in "'’-").strip("'’-")
+
+
+def _is_sentence_end(words, i, pause=SENTENCE_PAUSE_SECONDS):
+    text = str(words[i].get("w", "")).strip().rstrip("\"'»”)")
+    if text.endswith(SENTENCE_END_CHARS):
+        return True
+    if i + 1 >= len(words):
+        return True
+    return float(words[i + 1]["s"]) - float(words[i]["e"]) >= pause
+
+
+def sentence_starts(words, pause=SENTENCE_PAUSE_SECONDS):
+    """Indices of words that open a sentence."""
+    return [i for i in range(len(words)) if i == 0 or _is_sentence_end(words, i - 1, pause)]
+
+
+def sentence_ends(words, pause=SENTENCE_PAUSE_SECONDS):
+    """Indices of words that close a sentence."""
+    return [i for i in range(len(words)) if _is_sentence_end(words, i, pause)]
+
+
+def skip_leading_fillers(words, i, last_allowed, max_drop=MAX_FILLERS_DROPPED):
+    """First index at or after ``i`` that is not a discourse filler.
+
+    Never moves past ``last_allowed`` nor drops more than ``max_drop`` words."""
+    dropped = 0
+    while i < last_allowed and dropped < max_drop:
+        w = _bare(words[i].get("w", ""))
+        nxt = _bare(words[i + 1].get("w", "")) if i + 1 < len(words) else ""
+        if (w, nxt) in LEADING_FILLER_PAIRS and i + 2 <= last_allowed:
+            i += 2
+            dropped += 2
+            continue
+        if w in LEADING_FILLERS or not w:
+            i += 1
+            dropped += 1
+            continue
+        break
+    return i
+
+
+def clean_clip_bounds(start, end, words, video_duration,
+                      min_duration=15.0, max_duration=60.0,
+                      back_start=3.0, fwd_start=5.0,
+                      fwd_end=4.0, back_end=10.0,
+                      max_lead=0.35, max_tail=0.45):
+    """Move a clip's bounds onto whole sentences, fillers dropped at the head.
+
+    START: if the first word does not open a sentence, go back to the opening
+    of that sentence (``back_start`` s at most: the idea starts there), else
+    forward to the next one. Leading fillers ("euh", "donc", "du coup"...) are
+    then skipped. END: if the last word does not close a sentence, finish the
+    sentence (``fwd_end`` s at most: the payoff is usually there), else go back
+    to the previous sentence end. Every move keeps the duration within
+    [min_duration, max_duration]; a bound that cannot be cleaned stays as it
+    was. Returns (start, end, info) where info says which bounds are clean.
+    """
+    info = {"start_clean": False, "end_clean": False, "fillers_dropped": 0}
+    original = (round(float(start), 3), round(float(end), 3))
+    if not words:
+        return original[0], original[1], info
+
+    start, end = float(start), float(end)
+    n = len(words)
+    ws = [float(w["s"]) for w in words]
+    we = [float(w["e"]) for w in words]
+    opens = set(sentence_starts(words))
+    closes = set(sentence_ends(words))
+
+    first = next((i for i in range(n) if ws[i] >= start - 0.05), None)
+    last = next((i for i in range(n - 1, -1, -1) if we[i] <= end + 0.05), None)
+    if first is None or last is None or last <= first:
+        return original[0], original[1], info
+
+    def dur(i, j):
+        return we[j] - ws[i]
+
+    # END first: the payoff matters more than the first word.
+    j = last
+    if j not in closes:
+        fwd = [k for k in range(j + 1, n)
+               if k in closes and we[k] - we[j] <= fwd_end and dur(first, k) <= max_duration]
+        back = [k for k in range(j - 1, first, -1)
+                if k in closes and we[j] - we[k] <= back_end and dur(first, k) >= min_duration]
+        if fwd:
+            j = fwd[0]
+        elif back:
+            j = back[0]
+    info["end_clean"] = j in closes
+
+    # START.
+    i = first
+    if i not in opens:
+        back = [k for k in range(i - 1, -1, -1)
+                if k in opens and ws[i] - ws[k] <= back_start and dur(k, j) <= max_duration]
+        fwd = [k for k in range(i + 1, j)
+               if k in opens and ws[k] - ws[i] <= fwd_start and dur(k, j) >= min_duration]
+        if back:
+            i = back[0]
+        elif fwd:
+            i = fwd[0]
+    is_open = i in opens
+    # Drop fillers, but keep min_duration.
+    last_allowed = i
+    while last_allowed + 1 < j and dur(last_allowed + 1, j) >= min_duration:
+        last_allowed += 1
+    k = skip_leading_fillers(words, i, min(last_allowed, i + MAX_FILLERS_DROPPED))
+    info["fillers_dropped"] = k - i
+    i = k
+    info["start_clean"] = is_open
+
+    if dur(i, j) < min_duration or dur(i, j) > max_duration:
+        return original[0], original[1], {"start_clean": False, "end_clean": False,
+                                          "fillers_dropped": 0}
+
+    gap_before = ws[i] - we[i - 1] if i > 0 else max_lead * 2
+    gap_after = ws[j + 1] - we[j] if j + 1 < n else max_tail * 2
+    new_start = max(0.0, ws[i] - min(max_lead, max(0.0, gap_before) / 2))
+    new_end = min(float(video_duration), we[j] + min(max_tail, max(0.0, gap_after) / 2))
+    return round(new_start, 3), round(new_end, 3), info
