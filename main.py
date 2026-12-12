@@ -3416,6 +3416,11 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
             print(f"   Dropped {len(shorts) - len(deduped)} clip(s) overlapping a "
                   f"better-scored one.")
             shorts = deduped
+        # Measured signals (dead air, filler start, cut-off end, hook cues),
+        # blended into predicted_score: see clip_quality.py.
+        import clip_quality
+        for s in shorts:
+            clip_quality.apply(s, words)
 
         # Aggregate cost across both passes.
         cost_analysis = None

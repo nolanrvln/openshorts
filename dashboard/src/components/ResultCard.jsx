@@ -979,6 +979,17 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     <div className="flex flex-wrap gap-1.5">
                         {durationReadout && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{durationReadout}</span>}
                         {resolution && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{resolution}</span>}
+                        {Number.isFinite(clip.quality?.score) && (
+                            <span
+                                className={`readout bg-paper3 px-2 py-0.5 rounded-full shrink-0 ${clip.quality.score >= 80 ? 'text-ok' : clip.quality.score >= 60 ? 'text-brass' : 'text-ink2'}`}
+                                title={(clip.quality.flags || []).length
+                                    ? `Signaux mesurés : ${clip.quality.flags.join(' · ')}`
+                                    : 'Signaux mesurés : rien à signaler'}
+                                aria-label="qualité mesurée du clip"
+                            >
+                                qualité {clip.quality.score}
+                            </span>
+                        )}
                         {isPro && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0 text-brass">pro mode</span>}
                         {!isPro && clip.pro_suggested && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0 text-brass">pro recommended</span>}
                         <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">#shorts</span>
