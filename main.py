@@ -2457,6 +2457,33 @@ def pro_clip(clip_path, clip, transcript):
             0.0, recut.total_duration(segments))
 
 
+def rhythm_clip(clip_path, clip, transcript):
+    """Rhythm edit (rhythm_edit.py, RHYTHM_EDIT=1) of a freshly framed clip:
+    jump cuts on the dead air and the "euh", a scale change on each cut and
+    zooms on the hook and strong words, in one ffmpeg pass. Same return as
+    pro_clip: (clean path, clip-relative transcript, 0.0, duration) for the
+    hook and captions to go on, or None to ship the clip as it is."""
+    import rhythm_edit
+    if not rhythm_edit.enabled():
+        return None
+    try:
+        out_name, updates = rhythm_edit.convert(
+            clip_path, os.path.basename(clip_path), clip, transcript)
+    except Exception as e:
+        print(f"   ℹ️ Rhythm edit skipped ({type(e).__name__}: {e}) — clip ships as it is.")
+        return None
+    clip.update(updates)
+    import recut
+    segments = updates['recipe']['segments']
+    info = updates.get('rhythm') or {}
+    print(f"   ✂️ Rhythm edit: {len(segments)} stretch(es), "
+          f"{recut.total_duration(segments):.1f}s, {info.get('shots', 0)} shot(s), "
+          f"{info.get('punches', 0)} punch(es)")
+    return (os.path.join(os.path.dirname(clip_path), out_name),
+            recut.virtual_transcript(transcript, segments),
+            0.0, recut.total_duration(segments))
+
+
 def trim_subtitle_band(input_video, band):
     """Copy of a cut clip without the source's burned-in subtitle band.
 
@@ -4206,7 +4233,8 @@ if __name__ == '__main__':
                 if (output_format != "vertical"
                         or source_subtitle_band
                         or os.environ.get("GPU_FUSED", "1").strip() == "0"
-                        or os.environ.get("PRO_MODE", "off").strip().lower() == "auto"):
+                        or os.environ.get("PRO_MODE", "off").strip().lower() == "auto"
+                        or os.environ.get("RHYTHM_EDIT", "0").strip() == "1"):
                     return None
                 import ffmpeg_utils
                 import gpu_analyze
@@ -4477,6 +4505,8 @@ if __name__ == '__main__':
                     # canonical reframe stays, it is the clip's normal mode.
                     base_path, words, w_start, w_end = clip_final_path, transcript, start, end
                     pro = pro_clip(clip_final_path, clip, transcript) if success else None
+                    if success and not pro:
+                        pro = rhythm_clip(clip_final_path, clip, transcript)
                     cap_style = None
                     if pro:
                         deliver_path = base_path = pro[0]
