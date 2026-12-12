@@ -34,6 +34,10 @@ Interface : http://localhost:5175, API : :8000. Sans carte NVIDIA : sans `docker
 
 `start`, `end` (secondes source), `predicted_score` (0-100), `source_window_id`, `viral_hook_text`, `video_title_for_youtube_short`, `video_description_for_tiktok/instagram`, `why`, `proposed` (bornes avant recalage). Le fork ajoute `source_block` (n° du bloc) sur les vidéos longues.
 
+## Signaux mesurés (`clip_quality.py`, `CLIP_SIGNAL_WEIGHT`)
+
+En fin de `main.get_viral_clips`, une fois les bornes définitives, chaque clip est mesuré sur ses mots : blanc avant le premier mot, part de silence, pauses de plus d'1 s, débit (mots/s), premier mot de remplissage, fin de phrase, et signaux d'accroche dans les 3 premières secondes (chiffre, question, « tu / vous »). Résultat dans `shorts[].quality` (`score` 0-100, `flags` en français), affiché en badge « qualité » sur la carte du clip (détail au survol). La note est mêlée à `predicted_score` avec le poids `CLIP_SIGNAL_WEIGHT` (0,2 ; 0 = mesure seule) ; la note de l'IA reste dans `llm_score`. Le mélange a lieu avant la fusion des blocs d'une vidéo longue, donc il compte aussi dans `long_video.trim_to_best`.
+
 ## Éditeur web (`dashboard/`, React + Vite)
 
 - `src/App.jsx` : écran principal, appels `/api/process`, `/api/status/{job}`.
