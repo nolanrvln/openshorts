@@ -42,6 +42,26 @@ Two invariants keep that chain from leaking:
 `target_clips` on `/api/process` (dashboard: advanced options) pins both ends via
 `CLIP_TARGET_MIN` / `CLIP_TARGET_MAX` when the user wants an exact number.
 
+## The viral grid (`clip_selection.VIRAL_GRID`, `apply_viral_grid`, `hook_quote`)
+
+Both passes grade on the same 100-point grid: hook in the first 3 s /30,
+complete idea /20, emotion /20, rhythm /15, loop (strong or re-watchable
+ending) /15. The scoring pass returns the sum as `score`; the detail pass
+returns one `score_<criterion>` per clip, and `get_viral_clips` replaces
+`predicted_score` with their sum (`apply_viral_grid`) before `trim_to_best`
+and `dedupe_overlapping`, keeping the parts in `score_breakdown`. The score
+is therefore an absolute 0-100, comparable across detail calls and across
+the blocks of a long source. Small local models (Ollama 7-8B) are tolerated:
+a criterion above 30 means the clip was graded out of 100 per criterion and
+is rescaled, an overshoot is clamped, missing parts count 0, and a clip with
+no part at all keeps the model's own total. The prompts carry French and
+English hook examples and name the French fillers that ruin an opening.
+
+`hook_quote` is the clip's opening words read from the word timestamps
+(first sentence, 3.5 s, 15 words at most), so it costs no model call. The
+dashboard shows it and the breakdown on each card; cards are ordered by
+`predicted_score`. The default band is 20-60 s (`CLIP_MIN_SECONDS` 20).
+
 ## Silent footage: the vision fallback (`main.get_visual_clips`)
 
 `transcribe_video` raising `NoAudioError`, **or** `speech_is_sparse()` returning

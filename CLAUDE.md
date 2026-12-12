@@ -76,6 +76,7 @@ Ingest (yt-dlp or upload) → transcription (word timestamps) → scene detectio
 
 **Clip selection**
 - The scoring pass ranks every window (global top N), never "choose up to K per batch". The `min_clips` floor is enforced in code.
+- A transcript clip's `predicted_score` is the sum of the viral grid's sub-scores, recomputed in code (`clip_selection.apply_viral_grid`), never the model's own total when the parts are there.
 - `get_visual_clips` is the only stage that sends Gemini the video; past `VISION_SEGMENT_SECONDS` it watches near-equal stretches (`vision_segments`), never one upload of the whole source.
 - A text call routed to xAI (`llm_route`) always has its Gemini call as the fallback in the same call, with the same prompt and schema; nothing with frames, images, video or search grounding is routed. `LLM_ROUTE_*` default to `gemini`.
 
