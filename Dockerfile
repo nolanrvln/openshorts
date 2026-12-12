@@ -24,6 +24,11 @@ RUN if [ "$GPU" != "1" ]; then \
       pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
         torch==2.11.0 torchvision==0.26.0; \
     fi
+# Fork: mediapipe 0.10.14 is no longer on PyPI. 0.10.21 is the last release
+# that still ships mp.solutions (face detection, selfie segmentation), but its
+# metadata says numpy<2 while the lock pins numpy 2.x. It runs on numpy 2
+# (face detection + segmentation checked), so it is kept out of the locks and
+# installed --no-deps after pip check, which would otherwise refuse the pin.
 # Every other Python package comes from a full lock (direct and transitive
 # deps at exact versions) installed with --no-deps, so nothing unpinned gets
 # in. requirements-gpu.lock adds the user-space CUDA libs (cuBLAS 12 + cuDNN 9
@@ -49,6 +54,7 @@ RUN if [ "$GPU" = "1" ]; then LOCK=requirements-gpu.lock; else LOCK=requirements
       && python -c "import onnxruntime as o, sys; p = o.get_available_providers(); print('onnxruntime providers:', p); sys.exit('CUDAExecutionProvider' not in p)"; \
     fi \
  && pip check \
+ && pip install --no-cache-dir --no-deps "$(grep -E '^mediapipe==' requirements.txt)" \
  && pip install --no-index --no-deps -q -r requirements.txt -r requirements-billing.txt
 
 # osrender (osrender/, Rust): renders a reframed clip in one pass on the GPU

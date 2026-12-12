@@ -1,0 +1,36 @@
+# Fork : poste local gratuit (Windows 10 + Docker Desktop/WSL2, NVIDIA RTX).
+#
+#   copy .env.local.example .env        (Windows)  |  cp .env.local.example .env
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
+#
+# Ce fichier ne fait que surcharger docker-compose.yml :
+# - image backend construite avec GPU=1 (Whisper sur la carte, encodage NVENC) ;
+# - accès à la carte NVIDIA (pilote NVIDIA récent côté Windows, WSL2) ;
+# - host.docker.internal joignable pour Ollama lancé sous Windows.
+# Sans carte : lancer docker compose sans ce fichier et mettre
+# WHISPER_DEVICE=cpu / WHISPER_COMPUTE=int8 dans .env (plus lent).
+services:
+  backend:
+    build:
+      context: .
+      args:
+        GPU: "1"
+    environment:
+      - BILLING_ENABLED=0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video]
+
+  # Docker Desktop sous Windows ne transmet pas au conteneur les changements de
+  # fichiers faits côté Windows : sans scrutation, Vite continue de servir
+  # l'ancien code après un git pull.
+  frontend:
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+      - CHOKIDAR_INTERVAL=1000
