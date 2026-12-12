@@ -12,11 +12,12 @@ timestamps, so they are measured here, after the bounds are final:
   addressed directly ("tu", "vous", "you").
 
 ``apply`` stores them on the clip (``quality``: the measures, a 0-100
-``score`` and plain-French ``flags`` for the dashboard) and blends that score
-into ``predicted_score`` with weight ``CLIP_SIGNAL_WEIGHT`` (0.2 by default,
-0 turns the blend off). The model's own grade stays in ``llm_score``. The
-blend runs before the blocks of a long source are merged, so it also decides
-which clips survive ``long_video.trim_to_best``.
+``score`` and plain-French ``flags`` for the dashboard) and a ``rank_score``:
+``predicted_score`` blended with that score, weight ``CLIP_SIGNAL_WEIGHT``
+(0.2 by default, 0 = the model's grade alone). ``predicted_score`` is never
+changed. ``clip_selection.trim_to_best`` ranks by ``rank_score`` when there is
+one, and the blend runs before the blocks of a long source are merged, so it
+decides which clips survive ``long_video.trim_to_best``.
 """
 import os
 import re
@@ -146,14 +147,14 @@ def flags(m):
 
 
 def apply(clip, words, blend=None):
-    """Measure ``clip`` (its final start/end) and blend into its score."""
+    """Measure ``clip`` (its final start/end) and store ``rank_score``, its
+    ``predicted_score`` blended with the measured score. ``predicted_score``
+    itself is left alone: it is the model's grade (the viral grid's sum)."""
     m = measure(words, clip.get("start", 0), clip.get("end", 0))
     q = score(m)
     clip["quality"] = {**m, "score": q, "flags": flags(m)}
     w = weight() if blend is None else blend
-    # A second pass over the same clip blends from the model's grade again.
-    raw = clip.get("llm_score", clip.get("predicted_score"))
-    if w > 0 and isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        clip["llm_score"] = raw
-        clip["predicted_score"] = int(round((1 - w) * float(raw) + w * q))
+    raw = clip.get("predicted_score")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        clip["rank_score"] = int(round((1 - w) * float(raw) + w * q))
     return clip

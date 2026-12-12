@@ -46,23 +46,29 @@ def test_no_words():
     assert cq.score(m) == 0 and cq.flags(m) == ["Aucune parole détectée"]
 
 
-def test_apply_blends_and_keeps_model_grade(monkeypatch):
+def test_apply_sets_rank_score_and_leaves_predicted_score(monkeypatch):
     monkeypatch.delenv("CLIP_SIGNAL_WEIGHT", raising=False)
     words = steady("euh alors le truc c'est que la plupart des gens font", start=2.0)
     clip = {"start": 0.0, "end": words[-1]["e"], "predicted_score": 90}
     cq.apply(clip, words)
     q = clip["quality"]["score"]
-    assert clip["llm_score"] == 90
-    assert clip["predicted_score"] == round(0.8 * 90 + 0.2 * q)
-    # Applying twice blends from the model's grade, not from the blend.
-    cq.apply(clip, words)
-    assert clip["predicted_score"] == round(0.8 * 90 + 0.2 * q)
+    assert clip["predicted_score"] == 90
+    assert clip["rank_score"] == round(0.8 * 90 + 0.2 * q)
 
 
-def test_weight_zero_only_measures(monkeypatch):
+def test_weight_zero_ranks_on_the_model_grade(monkeypatch):
     monkeypatch.setenv("CLIP_SIGNAL_WEIGHT", "0")
     words = steady("Phrase complète.")
     clip = {"start": 0.0, "end": 1.0, "predicted_score": 70}
     cq.apply(clip, words)
-    assert clip["predicted_score"] == 70 and "llm_score" not in clip
+    assert clip["predicted_score"] == 70 and clip["rank_score"] == 70
     assert "quality" in clip
+
+
+def test_trim_to_best_prefers_rank_score():
+    from clip_selection import trim_to_best
+    a = {"id": "a", "predicted_score": 80, "rank_score": 60}
+    b = {"id": "b", "predicted_score": 75, "rank_score": 74}
+    c = {"id": "c", "predicted_score": 50}
+    assert [x["id"] for x in trim_to_best([a, b, c], 1)] == ["b"]
+    assert [x["id"] for x in trim_to_best([a, c], 1)] == ["a"]
