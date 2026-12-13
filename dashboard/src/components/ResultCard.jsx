@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, TrendingUp, Sparkles } from 'lucide-react';
+import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, TrendingUp, Sparkles, ShieldCheck } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { apiFetch, QuotaError, openQuotaWall } from '../lib/api';
 import { platformOptions as buildPlatformOptions, defaultPlatformFlags, flagsFromList } from '../lib/socialPlatforms';
@@ -78,6 +78,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     }, [clip.why]);
     const [showDescModal, setShowDescModal] = useState(false);
     const [showSubtitleModal, setShowSubtitleModal] = useState(false);
+    const [campaignCheck, setCampaignCheck] = useState(null);
+    const [isChecking, setIsChecking] = useState(false);
     const [showWatermarkModal, setShowWatermarkModal] = useState(false);
     const { plan } = useAuth();
     const videoRef = React.useRef(null);
@@ -563,35 +565,76 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             });
 
             if (!res.ok) throw new Error(await res.text());
-            const data = await res.json();
-            if (data.new_video_url) {
-                const serverUrl = getApiUrl(data.new_video_url);
-                setServerVideoFile(data.new_video_url.split('/').pop());
-                // Subtitles are burned into the server file now — drop the
-                // browser subtitle layer and re-compose any remaining browser
-                // layers (hook/effects) over the new file so they aren't lost.
-                const remaining = { ...activeLayers, subtitles: null };
-                setActiveLayers(remaining);
-                if (remaining.hook || remaining.effects) {
-                    const blobUrl = await renderInBrowser({
-                        videoUrl: serverUrl,
-                        durationInSeconds: clipDuration,
-                        subtitles: null,
-                        hook: remaining.hook,
-                        effects: remaining.effects,
-                    });
-                    setCurrentVideoUrl(blobUrl);
-                } else {
-                    setCurrentVideoUrl(serverUrl);
-                }
-                if (videoRef.current) videoRef.current.load();
-                setShowSubtitleModal(false);
-            }
+            await applyCaptionedFile(await res.json());
         } catch (e) {
             setEditError(e.message);
             setTimeout(() => setEditError(null), 5000);
         } finally {
             setIsSubtitling(false);
+        }
+    };
+
+    // The server burned captions into a new file: point the card at it.
+    const applyCaptionedFile = async (data) => {
+        if (data.new_video_url) {
+            const serverUrl = getApiUrl(data.new_video_url);
+            setServerVideoFile(data.new_video_url.split('/').pop());
+            // Subtitles are burned into the server file now — drop the
+            // browser subtitle layer and re-compose any remaining browser
+            // layers (hook/effects) over the new file so they aren't lost.
+            const remaining = { ...activeLayers, subtitles: null };
+            setActiveLayers(remaining);
+            if (remaining.hook || remaining.effects) {
+                const blobUrl = await renderInBrowser({
+                    videoUrl: serverUrl,
+                    durationInSeconds: clipDuration,
+                    subtitles: null,
+                    hook: remaining.hook,
+                    effects: remaining.effects,
+                });
+                setCurrentVideoUrl(blobUrl);
+            } else {
+                setCurrentVideoUrl(serverUrl);
+            }
+            if (videoRef.current) videoRef.current.load();
+            setShowSubtitleModal(false);
+        }
+    };
+
+    // Fork: a corrected .srt is re-burned on the clean clip (no new
+    // transcription, selection or reframe). Errors go back to the modal.
+    const handleSrtImport = async (srtText) => {
+        setIsSubtitling(true);
+        try {
+            const res = await apiFetch(`/api/clip/${jobId}/${index}/srt`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ srt: srtText, input_filename: serverVideoFile }),
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || `erreur ${res.status}`);
+            }
+            await applyCaptionedFile(await res.json());
+            setCampaignCheck(null);
+        } finally {
+            setIsSubtitling(false);
+        }
+    };
+
+    // Fork: campaign check of the file served for this clip (9:16, 20-60 s,
+    // no watermark or tool name, required tags), before downloading.
+    const runCampaignCheck = async () => {
+        setIsChecking(true);
+        try {
+            const res = await apiFetch(`/api/clip/${jobId}/${index}/campaign-check`);
+            const result = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(result.detail || `erreur ${res.status}`);
+            setCampaignCheck(result);
+        } catch (e) {
+            setCampaignCheck({ error: e.message });
+        } finally {
+            setIsChecking(false);
         }
     };
 
@@ -1025,6 +1068,29 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 </div>
 
                 {/* Error Message */}
+                {campaignCheck && (
+                    <div className="mb-3 px-3 py-2 rounded-input text-xs border border-[color:var(--color-rule-2)] space-y-1">
+                        {campaignCheck.error ? (
+                            <div className="text-danger">{campaignCheck.error}</div>
+                        ) : (
+                            <>
+                                <div className="font-semibold">
+                                    {campaignCheck.ok ? '✅ Prêt pour la campagne' : '❌ À corriger avant export'}
+                                </div>
+                                {campaignCheck.checks.map((c) => (
+                                    <div key={c.id} className={c.status === 'fail' ? 'text-danger' : (c.status === 'warn' ? 'text-brass' : 'text-muted')}>
+                                        {c.status === 'ok' ? '✓' : (c.status === 'warn' ? '!' : '✗')} {c.label}{c.detail ? ` : ${c.detail}` : ''}
+                                    </div>
+                                ))}
+                                {[...campaignCheck.rappel.hashtags, ...campaignCheck.rappel.mentions, ...campaignCheck.rappel.consignes].map((t) => (
+                                    <label key={t} className="flex items-center gap-2 text-muted">
+                                        <input type="checkbox" /> {t}
+                                    </label>
+                                ))}
+                            </>
+                        )}
+                    </div>
+                )}
                 {editError && (
                     <div className="mb-3 px-3 py-2 rounded-input text-xs text-danger bg-[color-mix(in_oklab,var(--color-danger)_10%,transparent)] flex items-center gap-2">
                         <AlertCircle size={14} className="shrink-0" />
@@ -1113,6 +1179,15 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     >
                         {isSubtitling ? <Loader2 size={16} className="animate-spin text-brass shrink-0" /> : <Type size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />}
                         {isSubtitling ? 'adding…' : 'subtitles'}
+                    </button>
+
+                    <button
+                        onClick={runCampaignCheck}
+                        disabled={isChecking}
+                        className={QUIET_BTN}
+                    >
+                        {isChecking ? <Loader2 size={16} className="animate-spin text-brass shrink-0" /> : <ShieldCheck size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />}
+                        contrôle campagne
                     </button>
 
                     <button
@@ -1324,6 +1399,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     setShowSubtitleModal(false);
                 } : undefined}
                 onRemove={handleRemoveSubtitles}
+                onSrtImport={handleSrtImport}
                 bulkCount={clipCount}
                 bulkProgress={bulkProgress}
                 isProcessing={isSubtitling || (bulkProgress?.running ?? false)}
