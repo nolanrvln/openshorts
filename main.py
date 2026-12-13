@@ -48,7 +48,7 @@ from clip_selection import (build_transcript_windows, clip_count_targets,
                             score_batches, shortlist_target,
                             snap_clip_to_words, trim_to_best,
                             clean_clip_bounds, clean_bounds_enabled,
-                            vision_segments)
+                            vision_segments, apply_viral_grid, hook_quote)
 from ffmpeg_utils import (video_encode_args, audio_encode_args, cut_clip, QUALITY,
                           QUALITY_FAST, METADATA_SCRUB)
 from dotenv import load_dotenv
@@ -2281,6 +2281,16 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
             output_dir, f"autosubs_{generation_id}_{uuid.uuid4().hex[:8]}.ass")
         out_path = os.path.join(output_dir, f"subtitled_{generation_id}_{stem}")
 
+        # Fork: the editable .srt sits beside the clip (same grouping as the
+        # burn), so a correction never needs the dashboard: fix the text,
+        # then `python reburn_srt.py` puts it back on (no new transcription,
+        # selection or reframe). A failure here must not cost the captions.
+        try:
+            _subs.write_clip_srt(transcript, clip_start, clip_end, clip_path,
+                                 max_chars=style["max_chars"],
+                                 max_duration=style["max_duration"])
+        except OSError as e:
+            print(f"   ⚠️ .srt sidecar not written: {e}")
         if split_ranges is None:
             import layout_ranges as _layouts
             split_ranges = _layouts.split_ranges(_layouts.read(clip_path))
@@ -2293,7 +2303,8 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
                 border_color=style["border_color"], border_width=style["border_width"],
                 highlight_color=style["highlight_color"], effect=style["effect"],
                 base_opacity=style["base_opacity"], uppercase=style["uppercase"],
-                shadow=style.get("shadow", 0), reveal=style.get("reveal", False)):
+                shadow=style.get("shadow", 0), reveal=style.get("reveal", False),
+                margin_v=style.get("margin_v", _subs.SAFE_MARGIN_V)):
             print("   ℹ️ No words in range — clip ships without captions.")
             return None
 
@@ -3395,6 +3406,13 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
                                     key=lambda s: float(s.get("start") or 0))
                     print(f"   Recovered {len(extra)} clip(s) from them.")
 
+        # The viral grid: predicted_score becomes the sum of the five
+        # sub-scores, recomputed here so it is an absolute 0-100 that
+        # trim_to_best, dedupe_overlapping and the dashboard can compare
+        # across detail calls and across the blocks of a long source.
+        for s in shorts:
+            apply_viral_grid(s)
+
         if len(shorts) > max_clips:
             # By score, never by position: the results arrive in transcript
             # order, so slicing kept the earliest clips and silently dropped
@@ -3413,10 +3431,13 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
                                         min_duration=min_secs, max_duration=max_secs)
             s["start"], s["end"] = ns, ne
             if clean_bounds_enabled():
-                cs, ce, bounds = clean_clip_bounds(ns, ne, words, video_duration,
+                ns, ne, bounds = clean_clip_bounds(ns, ne, words, video_duration,
                                                    min_duration=min_secs, max_duration=max_secs)
-                s["start"], s["end"] = cs, ce
+                s["start"], s["end"] = ns, ne
                 s["bounds"] = bounds
+            # The opening words, read from the transcript: the hook as heard,
+            # shown next to the score in the dashboard.
+            s["hook_quote"] = hook_quote(words, ns, ne)
         deduped = dedupe_overlapping(shorts)
         if len(deduped) < len(shorts):
             print(f"   Dropped {len(shorts) - len(deduped)} clip(s) overlapping a "

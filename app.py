@@ -9347,6 +9347,137 @@ async def add_subtitles(req: SubtitleRequest, request: Request):
         "new_video_url": f"/videos/{req.job_id}/{output_filename}"
     }
 
+class SrtImportRequest(BaseModel):
+    """A corrected .srt for one clip (the text of the file, UTF-8)."""
+    srt: str
+    input_filename: Optional[str] = None
+
+
+def _clip_relative_words(transcript, clip_data):
+    """The words a clip currently burns, clip-relative {word, start, end}:
+    the user's last edit when there is one, else the transcript's words in
+    the clip range (remapped for recut clips)."""
+    if clip_data.get('caption_words'):
+        return list(clip_data['caption_words'])
+    recipe_segments = (clip_data.get('recipe') or {}).get('segments')
+    if recipe_segments:
+        transcript = recut.virtual_transcript(transcript, recipe_segments)
+        start, end = 0.0, recut.total_duration(recipe_segments)
+    else:
+        start, end = clip_data.get('start', 0), clip_data.get('end', 0)
+    words = []
+    for seg in (transcript or {}).get('segments', []):
+        for w in seg.get('words', []):
+            if w.get('end', 0) > start and w.get('start', 0) < end:
+                words.append({"word": w.get('word', ''),
+                              "start": max(0.0, w['start'] - start),
+                              "end": max(0.0, w['end'] - start)})
+    return words
+
+
+@app.post("/api/clip/{job_id}/{clip_index}/srt")
+async def import_clip_srt(job_id: str, clip_index: int, body: SrtImportRequest,
+                          request: Request):
+    """Burn a corrected .srt onto a clip, without re-running transcription,
+    selection or reframing (fork, chantier 3).
+
+    The cues become caption words (subtitles.srt_to_caption_words: unchanged
+    word counts keep their Whisper timing) and go through /api/subtitle's
+    ``words`` path with the look recorded on the clip, so the result is the
+    same as an edit made in the modal: the canonical clean clip is captioned
+    again, and the hook / edit / recut paths keep the corrected words.
+    """
+    from subtitles import parse_srt, srt_to_caption_words
+    if len(body.srt) > 500_000:
+        raise HTTPException(status_code=400, detail="Fichier .srt trop gros (500 Ko max).")
+    try:
+        cues = parse_srt(body.srt)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not cues:
+        raise HTTPException(status_code=400, detail="Le .srt ne contient aucun sous-titre.")
+
+    await _ensure_job_files(job_id, request)
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _assert_job_owner(request, jobs[job_id])
+    output_dir = os.path.join(OUTPUT_DIR, job_id)
+    json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
+    if not json_files:
+        raise HTTPException(status_code=404, detail="Metadata not found")
+    with open(json_files[0], 'r') as f:
+        data = json.load(f)
+    clips = data.get('shorts', [])
+    if clip_index < 0 or clip_index >= len(clips):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    clip_data = clips[clip_index]
+
+    words = srt_to_caption_words(
+        cues, _clip_relative_words(data.get('transcript'), clip_data))
+    if not words:
+        raise HTTPException(status_code=400, detail="Le .srt ne contient aucun mot.")
+
+    style = clip_data.get('caption_style') or {
+        **CAPTION_PRESETS["default"], "position": "bottom"}
+    fields = {k: v for k, v in style.items() if k in CAPTION_STYLE_FIELDS}
+    req = SubtitleRequest(
+        job_id=job_id, clip_index=clip_index,
+        input_filename=body.input_filename, **fields,
+        words=[CaptionWordIn(text=w["word"].strip(),
+                             startMs=int(round(w["start"] * 1000)),
+                             endMs=int(round(w["end"] * 1000)))
+               for w in words])
+    result = await add_subtitles(req, request)
+
+    # Keep the corrected file as the clip's .srt, so a second correction
+    # starts from the first one.
+    clean = os.path.basename(
+        (clip_data.get('video_url') or '').split('?')[0]) or f"clip_{clip_index + 1}.mp4"
+    clean = re.sub(r'^(?:wm_)?(?:subtitled_\d+_)+', '', clean)
+    try:
+        with open(os.path.join(output_dir, os.path.splitext(clean)[0] + ".srt"),
+                  "w", encoding="utf-8-sig") as f:
+            f.write(body.srt.lstrip("\ufeff"))
+    except OSError as e:
+        print(f"⚠️ corrected .srt not kept: {e}")
+    return {**result, "cues": len(cues), "words": len(words)}
+
+
+@app.get("/api/clip/{job_id}/{clip_index}/campaign-check")
+async def clip_campaign_check(job_id: str, clip_index: int, request: Request):
+    """Contrôle campagne du fichier servi pour ce clip (campaign_check.py) :
+    9:16, durée, aucun filigrane ni nom d'outil, tags exigés. ``?text=`` :
+    la description prévue ; sinon celle générée pour le clip."""
+    import campaign_check
+    await _ensure_job_files(job_id, request)
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _assert_job_owner(request, jobs[job_id])
+    output_dir = os.path.join(OUTPUT_DIR, job_id)
+    json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
+    if not json_files:
+        raise HTTPException(status_code=404, detail="Metadata not found")
+    with open(json_files[0], 'r') as f:
+        clips = json.load(f).get('shorts', [])
+    if clip_index < 0 or clip_index >= len(clips):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    clip = clips[clip_index]
+    filename = os.path.basename((clip.get('video_url') or '').split('?')[0])
+    video = os.path.join(output_dir, filename)
+    if not filename or not os.path.exists(video):
+        raise HTTPException(status_code=404, detail="Video file not found")
+    try:
+        campaign = campaign_check.load_campaign()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"campaign.json invalide : {e}")
+    text = request.query_params.get("text") or campaign_check.clip_text(clip)
+    try:
+        return await asyncio.to_thread(
+            campaign_check.check_clip, video, campaign, text, output_dir)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 class RemoveSubtitlesRequest(BaseModel):
     job_id: str
     clip_index: int

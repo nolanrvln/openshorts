@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, TrendingUp, Sparkles } from 'lucide-react';
+import { Download, Share2, AlertCircle, Loader2, Copy, Check, Wand2, Type, Calendar, Languages, FileText, Link2, Scissors, Crosshair, TrendingUp, Sparkles, ShieldCheck } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { apiFetch, QuotaError, openQuotaWall } from '../lib/api';
 import { platformOptions as buildPlatformOptions, defaultPlatformFlags, flagsFromList } from '../lib/socialPlatforms';
@@ -13,6 +13,22 @@ import WatermarkModal, { watermarkNoticeDismissed } from './WatermarkModal';
 import TikTokDraftNotice from './TikTokDraftNotice';
 import { useAuth } from '../contexts/AuthContext';
 import { renderInBrowser } from '../lib/renderInBrowser';
+
+// The viral grid (clip_selection.VIRAL_GRID): what the score is made of.
+const VIRAL_GRID = [
+    ['hook', 'Accroche', 30],
+    ['complete_idea', 'Idée', 20],
+    ['emotion', 'Émotion', 20],
+    ['rhythm', 'Rythme', 15],
+    ['loop', 'Boucle', 15],
+];
+
+function gridTitle(breakdown) {
+    return VIRAL_GRID
+        .filter(([key]) => Number.isFinite(breakdown?.[key]))
+        .map(([key, label, max]) => `${label} ${breakdown[key]}/${max}`)
+        .join(' · ');
+}
 
 const QUIET_BTN = 'group flex flex-col items-center justify-center gap-1 py-2.5 sm:py-2 px-1 rounded-input border border-rule hover:bg-paper3 text-[11px] lowercase text-ink2 whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed';
 
@@ -78,6 +94,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     }, [clip.why]);
     const [showDescModal, setShowDescModal] = useState(false);
     const [showSubtitleModal, setShowSubtitleModal] = useState(false);
+    const [campaignCheck, setCampaignCheck] = useState(null);
+    const [isChecking, setIsChecking] = useState(false);
     const [showWatermarkModal, setShowWatermarkModal] = useState(false);
     const { plan } = useAuth();
     const videoRef = React.useRef(null);
@@ -563,35 +581,76 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             });
 
             if (!res.ok) throw new Error(await res.text());
-            const data = await res.json();
-            if (data.new_video_url) {
-                const serverUrl = getApiUrl(data.new_video_url);
-                setServerVideoFile(data.new_video_url.split('/').pop());
-                // Subtitles are burned into the server file now — drop the
-                // browser subtitle layer and re-compose any remaining browser
-                // layers (hook/effects) over the new file so they aren't lost.
-                const remaining = { ...activeLayers, subtitles: null };
-                setActiveLayers(remaining);
-                if (remaining.hook || remaining.effects) {
-                    const blobUrl = await renderInBrowser({
-                        videoUrl: serverUrl,
-                        durationInSeconds: clipDuration,
-                        subtitles: null,
-                        hook: remaining.hook,
-                        effects: remaining.effects,
-                    });
-                    setCurrentVideoUrl(blobUrl);
-                } else {
-                    setCurrentVideoUrl(serverUrl);
-                }
-                if (videoRef.current) videoRef.current.load();
-                setShowSubtitleModal(false);
-            }
+            await applyCaptionedFile(await res.json());
         } catch (e) {
             setEditError(e.message);
             setTimeout(() => setEditError(null), 5000);
         } finally {
             setIsSubtitling(false);
+        }
+    };
+
+    // The server burned captions into a new file: point the card at it.
+    const applyCaptionedFile = async (data) => {
+        if (data.new_video_url) {
+            const serverUrl = getApiUrl(data.new_video_url);
+            setServerVideoFile(data.new_video_url.split('/').pop());
+            // Subtitles are burned into the server file now — drop the
+            // browser subtitle layer and re-compose any remaining browser
+            // layers (hook/effects) over the new file so they aren't lost.
+            const remaining = { ...activeLayers, subtitles: null };
+            setActiveLayers(remaining);
+            if (remaining.hook || remaining.effects) {
+                const blobUrl = await renderInBrowser({
+                    videoUrl: serverUrl,
+                    durationInSeconds: clipDuration,
+                    subtitles: null,
+                    hook: remaining.hook,
+                    effects: remaining.effects,
+                });
+                setCurrentVideoUrl(blobUrl);
+            } else {
+                setCurrentVideoUrl(serverUrl);
+            }
+            if (videoRef.current) videoRef.current.load();
+            setShowSubtitleModal(false);
+        }
+    };
+
+    // Fork: a corrected .srt is re-burned on the clean clip (no new
+    // transcription, selection or reframe). Errors go back to the modal.
+    const handleSrtImport = async (srtText) => {
+        setIsSubtitling(true);
+        try {
+            const res = await apiFetch(`/api/clip/${jobId}/${index}/srt`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ srt: srtText, input_filename: serverVideoFile }),
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || `erreur ${res.status}`);
+            }
+            await applyCaptionedFile(await res.json());
+            setCampaignCheck(null);
+        } finally {
+            setIsSubtitling(false);
+        }
+    };
+
+    // Fork: campaign check of the file served for this clip (9:16, 20-60 s,
+    // no watermark or tool name, required tags), before downloading.
+    const runCampaignCheck = async () => {
+        setIsChecking(true);
+        try {
+            const res = await apiFetch(`/api/clip/${jobId}/${index}/campaign-check`);
+            const result = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(result.detail || `erreur ${res.status}`);
+            setCampaignCheck(result);
+        } catch (e) {
+            setCampaignCheck({ error: e.message });
+        } finally {
+            setIsChecking(false);
         }
     };
 
@@ -918,7 +977,9 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     {Number.isFinite(clip.predicted_score) && (
                         <span
                             className="bg-black/70 font-mono text-micro uppercase px-2 py-1 rounded-full flex items-center gap-1"
-                            title="openshorts' prediction of how well this clip will perform, from 0 to 100"
+                            title={clip.score_breakdown
+                                ? `Note virale /100 : ${gridTitle(clip.score_breakdown)}`
+                                : "openshorts' prediction of how well this clip will perform, from 0 to 100"}
                         >
                             <TrendingUp size={11} className="shrink-0 text-muted" />
                             <span className="text-muted">viral</span>
@@ -976,6 +1037,39 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                             )}
                         </div>
                     )}
+                    {/* The hook as heard: the clip's opening words, read from
+                        the transcript. What decides whether it gets watched. */}
+                    {clip.hook_quote && (
+                        <p
+                            className="text-xs text-ink2 italic leading-snug line-clamp-2 break-words mb-2"
+                            title={clip.hook_quote}
+                            aria-label="accroche du clip"
+                        >
+                            « {clip.hook_quote} »
+                        </p>
+                    )}
+                    {clip.score_breakdown && (
+                        <div className="flex flex-wrap gap-1 mb-2" aria-label="détail de la note virale">
+                            {VIRAL_GRID.filter(([key]) => Number.isFinite(clip.score_breakdown[key]))
+                                .map(([key, label, max]) => {
+                                    const v = clip.score_breakdown[key];
+                                    const ratio = v / max;
+                                    return (
+                                        <span
+                                            key={key}
+                                            className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0"
+                                            title={`${label} : ${v} sur ${max}`}
+                                        >
+                                            <span className="text-muted">{label} </span>
+                                            <b className={ratio >= 0.8 ? 'text-ok' : ratio >= 0.5 ? 'text-brass' : 'text-ink2'}>
+                                                {v}
+                                            </b>
+                                            <span className="text-muted">/{max}</span>
+                                        </span>
+                                    );
+                                })}
+                        </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5">
                         {durationReadout && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{durationReadout}</span>}
                         {resolution && <span className="readout bg-paper3 px-2 py-0.5 rounded-full shrink-0">{resolution}</span>}
@@ -1025,6 +1119,29 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 </div>
 
                 {/* Error Message */}
+                {campaignCheck && (
+                    <div className="mb-3 px-3 py-2 rounded-input text-xs border border-[color:var(--color-rule-2)] space-y-1">
+                        {campaignCheck.error ? (
+                            <div className="text-danger">{campaignCheck.error}</div>
+                        ) : (
+                            <>
+                                <div className="font-semibold">
+                                    {campaignCheck.ok ? '✅ Prêt pour la campagne' : '❌ À corriger avant export'}
+                                </div>
+                                {campaignCheck.checks.map((c) => (
+                                    <div key={c.id} className={c.status === 'fail' ? 'text-danger' : (c.status === 'warn' ? 'text-brass' : 'text-muted')}>
+                                        {c.status === 'ok' ? '✓' : (c.status === 'warn' ? '!' : '✗')} {c.label}{c.detail ? ` : ${c.detail}` : ''}
+                                    </div>
+                                ))}
+                                {[...campaignCheck.rappel.hashtags, ...campaignCheck.rappel.mentions, ...campaignCheck.rappel.consignes].map((t) => (
+                                    <label key={t} className="flex items-center gap-2 text-muted">
+                                        <input type="checkbox" /> {t}
+                                    </label>
+                                ))}
+                            </>
+                        )}
+                    </div>
+                )}
                 {editError && (
                     <div className="mb-3 px-3 py-2 rounded-input text-xs text-danger bg-[color-mix(in_oklab,var(--color-danger)_10%,transparent)] flex items-center gap-2">
                         <AlertCircle size={14} className="shrink-0" />
@@ -1113,6 +1230,15 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     >
                         {isSubtitling ? <Loader2 size={16} className="animate-spin text-brass shrink-0" /> : <Type size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />}
                         {isSubtitling ? 'adding…' : 'subtitles'}
+                    </button>
+
+                    <button
+                        onClick={runCampaignCheck}
+                        disabled={isChecking}
+                        className={QUIET_BTN}
+                    >
+                        {isChecking ? <Loader2 size={16} className="animate-spin text-brass shrink-0" /> : <ShieldCheck size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />}
+                        contrôle campagne
                     </button>
 
                     <button
@@ -1324,6 +1450,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     setShowSubtitleModal(false);
                 } : undefined}
                 onRemove={handleRemoveSubtitles}
+                onSrtImport={handleSrtImport}
                 bulkCount={clipCount}
                 bulkProgress={bulkProgress}
                 isProcessing={isSubtitling || (bulkProgress?.running ?? false)}

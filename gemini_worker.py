@@ -44,6 +44,15 @@ class DetailClipModel(BaseModel):
     # the dashboard. Defaulted so a small local model that skips it does not
     # fail schema validation and lose the clip.
     why: str = ""
+    # The viral grid (clip_selection.VIRAL_GRID): one sub-score per criterion,
+    # summed in code into predicted_score (clip_selection.apply_viral_grid).
+    # Optional for the same reason as `why`: a clip without them keeps the
+    # model's own predicted_score instead of being lost.
+    score_hook: Optional[int] = None
+    score_complete_idea: Optional[int] = None
+    score_emotion: Optional[int] = None
+    score_rhythm: Optional[int] = None
+    score_loop: Optional[int] = None
 
 
 class DetailResponse(BaseModel):
@@ -252,27 +261,34 @@ def _log(message: str) -> None:
     stream.flush()
 
 SCORE_PROMPT_TEMPLATE = """
-You are a senior short-form video strategist.
-RANK these candidate windows by how well each would work as a standalone short.
+You are a senior short-form video strategist (TikTok, Reels, Shorts), fluent
+in French and English. RANK these candidate windows by how well the best
+20-60 s moment inside each would work as a standalone short.
 
 Rules:
 - Return only valid JSON.
 - Score EVERY window in this batch: exactly one entry per input window, with
   the id you were given. Do not drop the weak ones — say they are weak.
-- `score` must be an integer from 0 to 100, and the ranking is what matters:
-  use the whole range instead of clustering. Most windows of a normal video
-  are not clippable, so reserve 70+ for the ones that pass the test below,
-  and put weak filler, housekeeping, outros, rambling transitions and
-  low-signal padding under 30 even when the topic is interesting.
-- THE 2-SECOND TEST is the main criterion: would the first 2 seconds of this
-  moment force a cold viewer (no context) to keep watching? Windows that only
-  work with prior context score low.
-- Prefer windows with strong hooks, conflict, surprise, outrage, emotion,
-  novelty, big numbers, or a clear payoff.
+- `score` is an integer from 0 to 100: the SUM of this grid, graded on the
+  best moment of the window. It is an absolute grade, not a rank in this
+  batch, so the same moment gets the same score in any batch.
+    hook /30           first 3 seconds stop a cold viewer: shock line,
+                       question, disagreement, number; starts mid-action,
+                       no intro, no "euh"/"du coup"/"so, um" opening
+    complete_idea /20  setup -> tension -> payoff, understood with no context
+    emotion /20        laughter, anger, surprise, divisive opinion
+    rhythm /15         few silences, steady delivery
+    loop /15           strong last line, or one that sends back to the start
+- Use the whole range instead of clustering. Most windows of a normal video
+  are not clippable: reserve 70+ for a strong hook AND a complete idea, and
+  put filler, housekeeping, intros/outros, sponsor reads and rambling
+  transitions under 30 even when the topic is interesting.
+- A window that only works with prior context scores low.
 - A window may carry `viewers_clipped` / `viewer_clip_views`: the stream's own
   live viewers clipped that stretch themselves. That is strong evidence the
   moment lands even when the transcript looks thin (a chase, a crash, a scream),
   so weigh it up; the window still has to make sense to a cold viewer.
+- `reason`: a few words, in TRANSCRIPT_LANGUAGE.
 
 TRANSCRIPT_LANGUAGE: {language}
 VIDEO_DURATION_SECONDS: {video_duration}
@@ -294,59 +310,69 @@ Return only:
 """
 
 DETAIL_PROMPT_TEMPLATE = """
-You are a senior short-form video editor and viral copywriter.
-Choose the BEST short clips from these shortlisted candidate windows.
+You are a senior short-form video editor and viral copywriter, fluent in
+French and English. Choose the BEST short clips from these shortlisted
+candidate windows, and grade each one with the VIRAL GRID below.
+
+VIRAL GRID (100 points; grade honestly, most clips are not 90+):
+- "score_hook" /30: the first 3 seconds stop a cold viewer. A shock line, a
+  question, a disagreement, a number, or the middle of the action. 0-10 if it
+  opens on an intro, a greeting, a pronoun with no antecedent, or a filler
+  ("euh", "bon", "alors", "du coup", "en fait", "voilà"; "so", "um", "like").
+- "score_complete_idea" /20: setup -> tension -> payoff or reveal, understood
+  by someone who has seen nothing else.
+- "score_emotion" /20: laughter, anger, surprise, a divisive opinion.
+- "score_rhythm" /15: few silences, steady delivery, no stammering start.
+- "score_loop" /15: the last line is strong (punchline, verdict, reveal) or
+  sends the viewer back to the start, so they watch it again.
+- "predicted_score": the sum of the five.
 
 CLIP RULES:
 - Return only valid JSON.
 - Each clip must be {min_secs:g} to {max_secs:g} seconds long, in absolute seconds from the start of the source video.
 - Stay within the candidate window boundaries.
-- THE 2-SECOND RULE: the clip MUST open on its strongest moment. If the first
-  2 seconds would not stop a cold viewer from scrolling, move the start or skip the clip.
-- Start slightly before the hook and end slightly after the payoff when possible.
+- OPEN ON THE HOOK: start on the strongest line, 0.2-0.4 s before it. Cut the
+  dead seconds, greetings and fillers before it. If no start in the window
+  earns a hook of 15/30 or more, skip that window.
+- END ON THE PAYOFF: end 0.2-0.4 s after the punchline or reveal, never
+  mid-sentence, never on a fading "voilà, donc..." / "so yeah...".
 - When a window has `viewer_moments` ([start, end] stretches the stream's
   viewers clipped), the best clip of that window should cover the strongest
   of them, opening a few seconds before it so the moment has its setup.
-- Do not cut in the middle of a word or phrase.
-- No generic intros/outros unless they are the hook.
-- STANDS ALONE: the clip must make sense to someone who has seen nothing else.
-  If it opens on a pronoun, a "that", a "so anyway", or an answer whose question
-  was asked earlier, move the start back to where the idea begins or skip it.
-  A brilliant moment that needs the previous five minutes is not a clip.
-  Fix this by moving the START earlier, never by cutting the ending short: a
-  clip that loses its payoff to gain context has traded down.
+- STANDS ALONE: if the clip opens on a pronoun, a "ça"/"that", a "donc"/"so
+  anyway", or an answer whose question was asked earlier, move the START back
+  to where the idea begins, never cut the ending short to compensate.
 - HOW MANY: return {min_clips} to {max_clips} clips. Work through EVERY candidate
   window — they were already scored as the best moments in the video, so a window
-  that yields nothing should be the exception, not the norm. Two or three clips
-  from one window are fine when they are genuinely different moments. The rules
-  above let you skip a weak clip; they are not a licence to return one clip and
-  stop. Only fall short of {min_clips} when the material truly does not hold
-  them, and never pad with a clip you would not publish yourself.
+  that yields nothing should be the exception. Two clips from one window are
+  fine when they are genuinely different moments. Only fall short of
+  {min_clips} when the material truly does not hold them, and never pad with a
+  clip you would not publish yourself.
 - DIVERSITY: never return two clips that make the same point, tell the same
-  story, or land the same joke — even across different windows. Pick the
-  stronger one and drop the other. Two clips on the same broad topic are fine
-  as long as each lands its own moment.
+  story, or land the same joke. Keep the stronger one.
 
-HOOK PLAYBOOK — pick the strongest fitting pattern for `viral_hook_text` (max 10 words):
-- Open question: "Why does everyone get this wrong?"
-- Hot take / controversy: "Stop doing this. Seriously."
-- Number / fact shock: "97% of people miss this."
-- Story loop: "This one email almost ruined me."
-- POV / pattern interrupt: "POV: you finally understand it."
-(These are English PATTERNS — always write the actual hook in TRANSCRIPT_LANGUAGE.)
+HOOK PLAYBOOK for `viral_hook_text` (max 10 words, 0-2 emojis), written in
+TRANSCRIPT_LANGUAGE. French examples (use the pattern, not the words):
+- Révélation : "Personne ne te dit ça, mais..."
+- Chiffre choc : "J'ai perdu 40 000 € en une nuit."
+- Désaccord : "Arrête de faire ça. Sérieusement."
+- Question : "Pourquoi tout le monde se trompe là-dessus ?"
+- Contre-pied : "Tu crois que c'est la chance ? Faux."
+- Histoire : "Le jour où tout a basculé..."
+- Statistique : "9 personnes sur 10 ratent ce détail."
+English examples: "Nobody tells you this, but...", "97% of people miss this.",
+"Stop doing this. Seriously.", "This one email almost ruined me."
 - ABOUT THIS MOMENT, NOT THE VIDEO: the hook and the title name the concrete
-  thing that happens inside this clip — the tool being set up, the action,
-  the number, the claim, the name. A line that could sit on any clip of this
-  video ("I automated my clips with AI") is wrong. If nothing concrete can be
-  named, quote the clip's strongest sentence instead of summarising the topic.
+  thing that happens inside this clip (the action, the number, the claim, the
+  name). If nothing concrete can be named, quote the clip's strongest sentence.
 
-COPY RULES — ALL text fields (descriptions, title, hook) MUST be written in TRANSCRIPT_LANGUAGE ({language}):
+COPY RULES — ALL text fields MUST be written in TRANSCRIPT_LANGUAGE ({language}),
+in natural spoken style (for French: tutoiement, no literal translation from English):
 - Descriptions (TikTok + Instagram): 1-2 punchy sentences that tease the payoff
   without spoiling it, then 3-5 topically relevant hashtags. No generic hashtag spam.
 - `video_title_for_youtube_short`: max 100 chars, curiosity-driven, no fake claims.
-- `predicted_score`: honest 0-100 estimate of viral potential.
-- `why`: one sentence, max 20 words, naming what makes THIS moment worth a
-  clip — the specific hook, claim, number or payoff, not the topic.
+- `why`: one sentence, max 20 words, naming the specific hook, claim, number
+  or payoff that makes THIS moment a clip.
 
 TRANSCRIPT_LANGUAGE: {language}
 VIDEO_DURATION_SECONDS: {video_duration}
@@ -360,7 +386,12 @@ Return only:
       "start": <number>,
       "end": <number>,
       "source_window_id": "<window id>",
-      "predicted_score": <integer 0-100>,
+      "score_hook": <integer 0-30>,
+      "score_complete_idea": <integer 0-20>,
+      "score_emotion": <integer 0-20>,
+      "score_rhythm": <integer 0-15>,
+      "score_loop": <integer 0-15>,
+      "predicted_score": <integer 0-100, the sum>,
       "video_description_for_tiktok": "<description + hashtags>",
       "video_description_for_instagram": "<description + hashtags>",
       "video_title_for_youtube_short": "<title max 100 chars>",
