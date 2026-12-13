@@ -47,6 +47,7 @@ from clip_selection import (build_transcript_windows, clip_count_targets,
                             detail_plan, vision_targets,
                             score_batches, shortlist_target,
                             snap_clip_to_words, trim_to_best,
+                            clean_clip_bounds, clean_bounds_enabled,
                             vision_segments, apply_viral_grid, hook_quote)
 from ffmpeg_utils import (video_encode_args, audio_encode_args, cut_clip, QUALITY,
                           QUALITY_FAST, METADATA_SCRUB)
@@ -3429,6 +3430,11 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
             ns, ne = snap_clip_to_words(s.get("start", 0), s.get("end", 0), words, video_duration,
                                         min_duration=min_secs, max_duration=max_secs)
             s["start"], s["end"] = ns, ne
+            if clean_bounds_enabled():
+                ns, ne, bounds = clean_clip_bounds(ns, ne, words, video_duration,
+                                                   min_duration=min_secs, max_duration=max_secs)
+                s["start"], s["end"] = ns, ne
+                s["bounds"] = bounds
             # The opening words, read from the transcript: the hook as heard,
             # shown next to the score in the dashboard.
             s["hook_quote"] = hook_quote(words, ns, ne)

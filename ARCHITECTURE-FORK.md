@@ -60,6 +60,12 @@ Rien n'a été supprimé du code : on évite les conflits lors des mises à jour
 - **Grille virale FR + tri par note** : `gemini_worker.py` (prompts, `DetailClipModel`), notation dans `main.get_viral_clips` / `clip_selection.py`, `ResultCard.jsx`. `predicted_score` doit rester une note absolue 0-100 : la fusion des blocs trie dessus.
 - **Sous-titres .srt + contrôle campagne** : `subtitles.py`, `/api/subtitle`, fin de pipeline dans `main.py`, `SubtitleModal.jsx`. Le transcript fusionné a le même format qu'en amont (temps absolus), rien à adapter.
 
+## Qualité des clips
+
+- **Bornes propres** (`clip_selection.clean_clip_bounds`, `CLIP_CLEAN_BOUNDS`, actif par défaut) : après `snap_clip_to_words`, la fin est poussée jusqu'à la fin de la phrase (4 s au plus) ou ramenée à la précédente, le début ramené au début de sa phrase (3 s au plus) ou avancé à la suivante, puis les mots de remplissage de tête sont retirés (`LEADING_FILLERS`). Une phrase finit sur `. ! ? …` ou sur une pause de 0,6 s. La durée reste dans `CLIP_MIN/MAX_SECONDS` ; sinon le clip garde ses bornes. Le résultat est noté dans `shorts[].bounds` (`start_clean`, `end_clean`, `fillers_dropped`). Seule la sélection automatique l'applique, pas les recoupes manuelles (`recut.py`).
+- **Modèles locaux qui réfléchissent** : `llm_backend` retire les blocs `<think>` avant de lire le JSON (Qwen3, DeepSeek-R1).
+- **Réglages à tester** : voir la section « Qualité des clips » de `.env.local.example` (Gemini ou `qwen3:8b`, `AUTO_HOOK`, `PRO_MODE`, `PUNCH_IN`).
+
 ## Tests
 
 `pytest tests/ -q` (sans la pile ML, comme la CI). Fork : `tests/test_long_video.py`.
