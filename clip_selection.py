@@ -262,8 +262,14 @@ def trim_to_best(shorts, max_clips):
         return list(shorts)
 
     def score(item):
+        # rank_score (fork, clip_quality.py) is the model's grade blended with
+        # the measured signals; predicted_score stays the model's own grade.
         try:
-            return float(item[1].get("predicted_score") or 0)
+            clip = item[1]
+            value = clip.get("rank_score")
+            if value is None:
+                value = clip.get("predicted_score")
+            return float(value or 0)
         except (TypeError, ValueError, AttributeError):
             return 0.0
 
