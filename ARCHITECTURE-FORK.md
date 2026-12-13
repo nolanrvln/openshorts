@@ -42,6 +42,15 @@ Interface : http://localhost:5175, API : :8000. Sans carte NVIDIA : sans `docker
 - `components/ClipEditor.jsx`, `ReframeEditor.jsx` → `/api/clip/rerender`, `/api/clip/reframe`, `/api/clip/{job}/{i}/transcript` (mots du clip), `/api/edit` (effets via Gemini, `editor.py`).
 - `components/HookModal.jsx`, `ThumbnailStudio.jsx` : accroche et miniature (Gemini).
 
+## Montage rythmé (`rhythm_edit.py`, `RHYTHM_EDIT=1`)
+
+Version légère du mode pro (`pro_mode.py`), en une passe ffmpeg (`select` + `zoompan`) au lieu d'un rendu image par image : appelée par `main.rhythm_clip` juste après `pro_clip`, sur chaque clip que le mode pro n'a pas pris. Désactive le chemin GPU fusionné (`_try_fused_gpu_clip`), comme `PRO_MODE=auto`.
+
+- Coupes : silences mesurés dans l'audio (`pro_mode.silences`, ≥ 0,36 s, air laissé autour des mots) puis les « euh / um » écrits par Whisper (`filler_spans`, jamais au-delà du milieu de l'écart avec le mot voisin).
+- Zooms : un niveau d'échelle par plan (`LEVELS` 1,00 / 1,09 / 1,03 / 1,13), changé à chaque coupe ≥ 0,25 s ; un plan de plus de 4,5 s est coupé sur un début de phrase ou une pause ; poussée d'ouverture (+8 % en 0,45 s) ; petit coup de zoom (+5 %) sur un chiffre ou une exclamation, un par plan au plus. Centre du zoom à 40 % de la hauteur, plafond ×1,20.
+- Seulement sur les plans TRACK (`layout_ranges`) : un écran partagé ou un screencast n'est jamais zoomé.
+- Sortie : un `recut_` avec sa `recipe`, `mode: pro`, `pro_engine: rhythm`, `pro_before` : sous-titres, accroche, éditeur et bouton « normal » fonctionnent comme pour le mode pro. Résumé dans `shorts[].rhythm`.
+
 ## Ignoré dans ce fork
 
 | Élément | Pourquoi c'est inerte |
